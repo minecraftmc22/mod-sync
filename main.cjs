@@ -421,19 +421,27 @@ const createZipBuffer = (entries) => {
 const createZipFromDirectory = (rootDir) => {
     const files = [];
     let totalBytes = 0;
+    const isVanished = (error) => error && (error.code === 'ENOENT' || error.code === 'ENOTDIR');
+    const readError = (error, relative) => {
+        const code = error && error.code ? error.code : String(error);
+        return zipError(`webdav-zip-read-failed:${code}:${relative}`);
+    };
     const walk = (dir, relativeParts) => {
         let entries;
         try {
             entries = fs.readdirSync(dir, { withFileTypes: true });
         } catch (error) {
-            throw zipError(`webdav-zip-read-failed:${error && error.code ? error.code : String(error)}`);
+            // 正在运行的模组可能让子目录/文件在遍历时消失；根目录本身不在就直接报错。
+            if (relativeParts.length > 0 && isVanished(error)) return;
+            throw readError(error, relativeParts.join('/') || '.');
         }
         entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
         for (const entry of entries) {
             const full = path.join(dir, entry.name);
             if (entry.isSymbolicLink()) continue;
+            const nextParts = [...relativeParts, entry.name];
             if (entry.isDirectory()) {
-                walk(full, [...relativeParts, entry.name]);
+                walk(full, nextParts);
                 continue;
             }
             if (!entry.isFile()) continue;
@@ -442,7 +450,9 @@ const createZipFromDirectory = (rootDir) => {
             try {
                 stat = fs.statSync(full);
             } catch (error) {
-                throw zipError(`webdav-zip-read-failed:${error && error.code ? error.code : String(error)}`);
+                // 已消失的文件跳过（与宿主算目录摘要时的容错一致），其余错误带上相对路径。
+                if (isVanished(error)) continue;
+                throw readError(error, nextParts.join('/'));
             }
             if (stat.size > ZIP_LIMITS.maxFileBytes) throw zipError('webdav-zip-too-large');
             totalBytes += stat.size;
@@ -451,9 +461,10 @@ const createZipFromDirectory = (rootDir) => {
             try {
                 data = fs.readFileSync(full);
             } catch (error) {
-                throw zipError(`webdav-zip-read-failed:${error && error.code ? error.code : String(error)}`);
+                if (isVanished(error)) continue;
+                throw readError(error, nextParts.join('/'));
             }
-            files.push({ name: [...relativeParts, entry.name].join('/'), data });
+            files.push({ name: nextParts.join('/'), data });
         }
     };
     walk(rootDir, []);
@@ -862,12 +873,14 @@ function activate(api) {
         if (!found) return { ok: false, error: 'webdav-mod-not-installed' };
         if (String(found.version ?? '') !== version) return { ok: false, error: 'webdav-bad-mod' };
         const root = resolveModRoot(path.join(userModsDir, found.folder));
+        if (!fs.existsSync(root)) return { ok: false, error: `webdav-zip-read-failed:ENOENT:${found.folder}` };
         let zipBuffer;
         try {
             zipBuffer = createZipFromDirectory(root);
         } catch (error) {
-            if (error && error.code) return { ok: false, error: error.code };
-            return { ok: false, error: `webdav-zip-read-failed:${String(error && error.message ? error.message : error)}` };
+            const code = error && error.code ? error.code : `webdav-zip-read-failed:${String(error && error.message ? error.message : error)}`;
+            api.log.warn(`打包 ${id} v${version} 失败：${code}`);
+            return { ok: false, error: code };
         }
         const dirs = await ensureWebdavDirs(configResult.config, true);
         if (!dirs.ok) return dirs;

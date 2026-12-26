@@ -106,6 +106,9 @@ const TEXT = Object.freeze({
     'wdMods.uploading': '正在上传 {index}/{total}：{id}…',
     'wdMods.uploadDone': '已上传 {count} 个模组及清单到 WebDAV',
     'wdMods.uploadFailed': '上传到 WebDAV 失败：{error}',
+    'wdMods.uploadFailedId': '上传到 WebDAV 失败（{id}）：{error}',
+    'wdMods.uploadDoneSkipped': '已上传 {count} 个模组及清单到 WebDAV；跳过 {skipped} 个：{ids}',
+    'wdMods.uploadAllSkipped': '没有上传任何模组（清单未更新）；跳过 {skipped} 个：{ids}',
     'wdMods.fetchButton': '从 WebDAV 获取模组',
     'wdMods.fetching': '正在读取 WebDAV 模组清单…',
     'wdMods.fetchFailed': '读取 WebDAV 模组清单失败：{error}',
@@ -291,6 +294,9 @@ const TEXT = Object.freeze({
     'wdMods.uploading': 'Uploading {index}/{total}: {id}…',
     'wdMods.uploadDone': 'Uploaded {count} mods and the manifest to WebDAV',
     'wdMods.uploadFailed': 'WebDAV upload failed: {error}',
+    'wdMods.uploadFailedId': 'WebDAV upload failed ({id}): {error}',
+    'wdMods.uploadDoneSkipped': 'Uploaded {count} mods and the manifest to WebDAV; skipped {skipped}: {ids}',
+    'wdMods.uploadAllSkipped': 'No mods were uploaded (manifest unchanged); skipped {skipped}: {ids}',
     'wdMods.fetchButton': 'Fetch mods from WebDAV',
     'wdMods.fetching': 'Reading the WebDAV manifest…',
     'wdMods.fetchFailed': 'Reading the WebDAV manifest failed: {error}',
@@ -841,11 +847,20 @@ export const executeWebdavPlan = async ({ plan, manifestMods = [], config, rpc, 
   });
 };
 
-/** 方式一上传：逐个调 webdav.uploadMod 打 zip 上传，全部成功后再写清单（任一失败不写清单）。 */
+/** 方式一上传：逐个调 webdav.uploadMod 打 zip 上传，成功上传的写清单；本机打包失败/目录缺失的模组跳过并报告，网络等失败不写清单。 */
+const UPLOAD_SKIPPABLE_ERRORS = new Set([
+  'webdav-zip-too-large',
+  'webdav-zip-too-many-files',
+  'webdav-zip-read-failed',
+  'webdav-mod-not-installed',
+  'webdav-bad-mod',
+]);
+
 export const uploadWebdavSnapshot = async ({ entries, config, rpc, onProgress = () => {} }) => {
   const list = Array.isArray(entries) ? entries : [];
-  if (list.length === 0) return { ok: false, error: 'webdav-list-invalid', uploaded: [] };
+  if (list.length === 0) return { ok: false, error: 'webdav-list-invalid', uploaded: [], skipped: [] };
   const uploaded = [];
+  const skipped = [];
   for (let index = 0; index < list.length; index += 1) {
     const entry = list[index];
     try {
@@ -860,7 +875,12 @@ export const uploadWebdavSnapshot = async ({ entries, config, rpc, onProgress = 
       answer = { ok: false, error: String(error?.message || error) };
     }
     if (!answer || answer.ok !== true) {
-      return { ok: false, error: answer && answer.error ? String(answer.error) : 'webdav-failed', uploaded, failedId: entry.id };
+      const code = answer && answer.error ? String(answer.error) : 'webdav-failed';
+      if (UPLOAD_SKIPPABLE_ERRORS.has(code.split(':')[0])) {
+        skipped.push({ id: entry.id, error: code });
+        continue;
+      }
+      return { ok: false, error: code, uploaded, skipped, failedId: entry.id };
     }
     uploaded.push({
       id: entry.id,
@@ -871,6 +891,9 @@ export const uploadWebdavSnapshot = async ({ entries, config, rpc, onProgress = 
       size: Number(answer.size) || 0,
     });
   }
+  if (uploaded.length === 0) {
+    return { ok: false, error: skipped.length > 0 ? skipped[0].error : 'webdav-list-invalid', uploaded, skipped };
+  }
   let manifestAnswer;
   try {
     manifestAnswer = await rpc('webdav.uploadManifest', { config, mods: uploaded });
@@ -878,9 +901,9 @@ export const uploadWebdavSnapshot = async ({ entries, config, rpc, onProgress = 
     manifestAnswer = { ok: false, error: String(error?.message || error) };
   }
   if (!manifestAnswer || manifestAnswer.ok !== true) {
-    return { ok: false, error: manifestAnswer && manifestAnswer.error ? String(manifestAnswer.error) : 'webdav-failed', uploaded };
+    return { ok: false, error: manifestAnswer && manifestAnswer.error ? String(manifestAnswer.error) : 'webdav-failed', uploaded, skipped };
   }
-  return { ok: true, uploaded };
+  return { ok: true, uploaded, skipped };
 };
 
 // ---------------------------------------------------------------- 与宿主 / JES 的桥
@@ -1861,6 +1884,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     busy = true;
     syncButtons();
     setFeedback(wdUploadMessage, '', '');
+    const describeSkipped = (skipped) => skipped.map((item) => `${item.id}（${describeError(item.error, t)}）`).join('、');
     try {
       const configResult = await commitWebdavForm();
       if (!configResult.ok) {
@@ -1881,9 +1905,27 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         },
       });
       if (!res.ok) {
-        const message = t('wdMods.uploadFailed', { error: describeError(res.error, t) });
+        if (res.skipped && res.skipped.length > 0 && (!res.uploaded || res.uploaded.length === 0)) {
+          const message = t('wdMods.uploadAllSkipped', { skipped: res.skipped.length, ids: describeSkipped(res.skipped) });
+          setFeedback(wdUploadMessage, message, 'warn');
+          toast(message, 'info');
+          return;
+        }
+        const message = res.failedId
+          ? t('wdMods.uploadFailedId', { id: res.failedId, error: describeError(res.error, t) })
+          : t('wdMods.uploadFailed', { error: describeError(res.error, t) });
         setFeedback(wdUploadMessage, message, 'err');
         toast(message, 'error');
+        return;
+      }
+      if (res.skipped && res.skipped.length > 0) {
+        const message = t('wdMods.uploadDoneSkipped', {
+          count: res.uploaded.length,
+          skipped: res.skipped.length,
+          ids: describeSkipped(res.skipped),
+        });
+        setFeedback(wdUploadMessage, message, 'warn');
+        toast(message, 'info');
         return;
       }
       const message = t('wdMods.uploadDone', { count: res.uploaded.length });
