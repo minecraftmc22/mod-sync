@@ -9,5 +9,5 @@
   "client": "client.mjs",
   "preview": "preview.png",
   "permissions": ["filesystem.data"],
-  "folia": ">=0.7.22 <0.9.0"
+  "folia": ">=0.7.22"
 }
