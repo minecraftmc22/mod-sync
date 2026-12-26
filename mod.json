@@ -1,0 +1,13 @@
+{
+  "folium": 1,
+  "id": "mod-sync",
+  "name": "模组同步",
+  "version": "1.0.0",
+  "author": "Minecraftmc22",
+  "description": "把已安装的模组清单导出成 JSON，在另一台机器的 Folia 里导入这个 JSON 后，按官方模组市场（folium-compound）自动下载、校验并安装缺失或旧版的模组（安装交给宿主安装器，启用逐个走宿主原生确认）。提供首页整页「模组同步」、设置区块与命令；装了 Just-Enough-Setting 1.10+ 时也会在 JES 设置里多出一栏「模组同步」。只导出用户自己安装的模组，不卸载、不停用本机已有的模组。",
+  "main": "main.cjs",
+  "client": "client.mjs",
+  "preview": "preview.png",
+  "permissions": ["filesystem.data"],
+  "folia": ">=0.7.22 <0.9.0"
+}
