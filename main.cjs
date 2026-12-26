@@ -11,10 +11,30 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 
 const CATALOG_ORIGIN = 'https://folium-compound.cielaniska.top';
 const CATALOG_URL = `${CATALOG_ORIGIN}/catalog.json`;
 const CATALOG_FORMAT = 'folium-market-catalog';
+
+/** WebDAV 用户配置存放在宿主设置里；密码单独由宿主加密存储（secret 字段）。 */
+const WEBDAV_SECRET_KEY = 'webdavPassword';
+const WEBDAV_TIMEOUT_MS = 15000;
+const WEBDAV_TRANSFER_TIMEOUT_MS = 120000;
+const WEBDAV_LIST_FILE = 'folia-mod-list.json';
+const WEBDAV_MANIFEST_FILE = 'mod-sync-manifest.json';
+const WEBDAV_SNAPSHOT_FORMAT = 'folia-mod-snapshot';
+const WEBDAV_SNAPSHOT_VERSION = 1;
+const WEBDAV_LIST_MAX_BYTES = 256 * 1024;
+const WEBDAV_MANIFEST_MAX_BYTES = 1024 * 1024;
+const WEBDAV_DIR_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/;
+const WEBDAV_SNAPSHOT_MAX_MODS = 500;
+const ZIP_LIMITS = {
+    maxArchiveBytes: 64 * 1024 * 1024,
+    maxEntries: 2000,
+    maxTotalBytes: 64 * 1024 * 1024,
+    maxFileBytes: 32 * 1024 * 1024,
+};
 
 /** 与宿主 0.7.x 安装器上限一致：超过 64MB 的包宿主也不会收，提前拒掉省一次下载。 */
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
@@ -211,6 +231,234 @@ const normalizeCatalog = (raw) => {
 };
 
 const sha256Of = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
+
+/* ------------------------------------------------------------ WebDAV + ZIP */
+
+const isLoopbackHost = (hostname) => {
+    const host = String(hostname ?? '').toLowerCase();
+    return host === 'localhost' || host === '::1' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host);
+};
+
+/**
+ * 规范化 WebDAV 配置：仅 https（回环地址允许 http）、URL 不能带凭据/查询/片段；
+ * 远程目录按 `/` 拆成安全段（默认 mod-sync）。返回 { ok, config:{ baseUrl, segments, user } } 或错误码。
+ */
+const normalizeWebdavConfig = (raw) => {
+    const input = isObject(raw) ? raw : {};
+    const text = typeof input.url === 'string' ? input.url.trim() : '';
+    if (!text) return { ok: false, error: 'webdav-url-invalid' };
+    let parsed;
+    try {
+        parsed = new URL(text);
+    } catch {
+        return { ok: false, error: 'webdav-url-invalid' };
+    }
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+        return { ok: false, error: 'webdav-url-invalid' };
+    }
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname))) {
+        return { ok: false, error: 'webdav-url-insecure' };
+    }
+    if (!parsed.pathname.endsWith('/')) parsed.pathname += '/';
+    const baseUrl = parsed.toString();
+    const rawDir = typeof input.dir === 'string' ? input.dir.trim() : '';
+    const dirText = rawDir.length > 0 ? rawDir : 'mod-sync';
+    const parts = dirText.split('/').filter((part) => part.length > 0);
+    if (parts.length === 0 || parts.some((part) => part === '.' || part === '..' || !WEBDAV_DIR_SEGMENT_PATTERN.test(part))) {
+        return { ok: false, error: 'webdav-dir-invalid' };
+    }
+    const user = typeof input.user === 'string' ? input.user.trim() : '';
+    return { ok: true, config: { baseUrl, segments: parts, user } };
+};
+
+/** 在已校验的配置下拼出 WebDAV URL：segments 是相对基础 URL 的完整目录段；filename 省略时是目录（结尾 /）。 */
+const webdavUrlFor = (config, segments, filename) => {
+    const url = new URL(config.baseUrl);
+    const prefix = url.pathname.replace(/\/+$/, '');
+    const names = filename === undefined ? segments : [...segments, filename];
+    const pathPart = names.map((segment) => encodeURIComponent(segment)).join('/');
+    url.pathname = `${prefix}/${pathPart}${filename === undefined ? '/' : ''}`;
+    return url.toString();
+};
+
+const buildWebdavAuthHeader = (user, password) => {
+    if (!user && !password) return null;
+    const token = Buffer.from(`${user}:${password ?? ''}`, 'utf8').toString('base64');
+    return `Basic ${token}`;
+};
+
+const normalizeSnapshotEntry = (entry) => {
+    if (!isObject(entry)) return null;
+    const id = String(entry.id ?? '');
+    if (!MOD_ID_PATTERN.test(id)) return null;
+    const version = String(entry.version ?? '');
+    if (!VERSION_PATTERN.test(version)) return null;
+    const file = String(entry.file ?? '');
+    if (file !== `${id}-${version}.zip`) return null;
+    const sha256 = String(entry.sha256 ?? '').toLowerCase();
+    if (!SHA256_HEX_PATTERN.test(sha256)) return null;
+    const size = Number(entry.size);
+    if (!Number.isInteger(size) || size < 0 || size > MAX_ARCHIVE_BYTES) return null;
+    return { id, version, enabled: entry.enabled === true, file, sha256, size };
+};
+
+/** 整份快照清单必须全部合法：任一坏条目、重复 id 或超上限都整份拒绝。 */
+const normalizeSnapshot = (raw) => {
+    if (!isObject(raw) || raw.format !== WEBDAV_SNAPSHOT_FORMAT || Number(raw.version) !== WEBDAV_SNAPSHOT_VERSION || !Array.isArray(raw.mods)) {
+        return null;
+    }
+    if (raw.mods.length > WEBDAV_SNAPSHOT_MAX_MODS) return null;
+    const seen = new Set();
+    const mods = [];
+    for (const item of raw.mods) {
+        const entry = normalizeSnapshotEntry(item);
+        if (!entry || seen.has(entry.id)) return null;
+        seen.add(entry.id);
+        mods.push(entry);
+    }
+    return {
+        format: WEBDAV_SNAPSHOT_FORMAT,
+        version: WEBDAV_SNAPSHOT_VERSION,
+        exportedAt: typeof raw.exportedAt === 'string' ? raw.exportedAt : '',
+        mods,
+    };
+};
+
+const crc32 = (buffer) => {
+    let crc = 0xffffffff;
+    for (let index = 0; index < buffer.length; index += 1) {
+        crc ^= buffer[index];
+        for (let bit = 0; bit < 8; bit += 1) {
+            crc = (crc & 1) === 1 ? (0xedb88320 ^ (crc >>> 1)) : (crc >>> 1);
+        }
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+};
+
+const zipError = (code) => {
+    const error = new Error(code);
+    error.code = code;
+    return error;
+};
+
+/** 用内置 zlib 打最小 ZIP（deflate/store、UTF-8 文件名、固定时间戳，按路径排序，输出可复现）。 */
+const createZipBuffer = (entries) => {
+    if (entries.length > ZIP_LIMITS.maxEntries) throw zipError('webdav-zip-too-many-files');
+    const chunks = [];
+    const centralParts = [];
+    let offset = 0;
+    let totalUncompressed = 0;
+    const dosTime = 0;
+    const dosDate = 0x0021; // 1980-01-01
+    for (const entry of entries) {
+        const nameBuffer = Buffer.from(entry.name, 'utf8');
+        const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data);
+        if (data.length > ZIP_LIMITS.maxFileBytes) throw zipError('webdav-zip-too-large');
+        totalUncompressed += data.length;
+        if (totalUncompressed > ZIP_LIMITS.maxTotalBytes) throw zipError('webdav-zip-too-large');
+
+        const deflated = zlib.deflateRawSync(data, { level: 6 });
+        const useDeflate = deflated.length < data.length;
+        const method = useDeflate ? 8 : 0;
+        const body = useDeflate ? deflated : data;
+        const checksum = crc32(data);
+
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt16LE(0x0800, 6);
+        local.writeUInt16LE(method, 8);
+        local.writeUInt16LE(dosTime, 10);
+        local.writeUInt16LE(dosDate, 12);
+        local.writeUInt32LE(checksum, 14);
+        local.writeUInt32LE(body.length, 18);
+        local.writeUInt32LE(data.length, 22);
+        local.writeUInt16LE(nameBuffer.length, 26);
+        local.writeUInt16LE(0, 28);
+
+        if (offset + local.length + nameBuffer.length + body.length > ZIP_LIMITS.maxArchiveBytes) {
+            throw zipError('webdav-zip-too-large');
+        }
+        chunks.push(local, nameBuffer, body);
+
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(0x0800, 8);
+        central.writeUInt16LE(method, 10);
+        central.writeUInt16LE(dosTime, 12);
+        central.writeUInt16LE(dosDate, 14);
+        central.writeUInt32LE(checksum, 16);
+        central.writeUInt32LE(body.length, 20);
+        central.writeUInt32LE(data.length, 24);
+        central.writeUInt16LE(nameBuffer.length, 28);
+        central.writeUInt16LE(0, 30);
+        central.writeUInt16LE(0, 32);
+        central.writeUInt16LE(0, 34);
+        central.writeUInt16LE(0, 36);
+        central.writeUInt32LE(0, 38);
+        central.writeUInt32LE(offset, 42);
+        centralParts.push(central, nameBuffer);
+
+        offset += local.length + nameBuffer.length + body.length;
+    }
+    const centralBuffer = Buffer.concat(centralParts);
+    if (offset + centralBuffer.length + 22 > ZIP_LIMITS.maxArchiveBytes) throw zipError('webdav-zip-too-large');
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(0, 4);
+    end.writeUInt16LE(0, 6);
+    end.writeUInt16LE(entries.length, 8);
+    end.writeUInt16LE(entries.length, 10);
+    end.writeUInt32LE(centralBuffer.length, 12);
+    end.writeUInt32LE(offset, 16);
+    end.writeUInt16LE(0, 20);
+    return Buffer.concat([...chunks, centralBuffer, end]);
+};
+
+/** 读取一个模组目录的所有普通文件（跳过符号链接/特殊文件），按相对路径排序后打成 ZIP。 */
+const createZipFromDirectory = (rootDir) => {
+    const files = [];
+    let totalBytes = 0;
+    const walk = (dir, relativeParts) => {
+        let entries;
+        try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch (error) {
+            throw zipError(`webdav-zip-read-failed:${error && error.code ? error.code : String(error)}`);
+        }
+        entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+        for (const entry of entries) {
+            const full = path.join(dir, entry.name);
+            if (entry.isSymbolicLink()) continue;
+            if (entry.isDirectory()) {
+                walk(full, [...relativeParts, entry.name]);
+                continue;
+            }
+            if (!entry.isFile()) continue;
+            if (files.length + 1 > ZIP_LIMITS.maxEntries) throw zipError('webdav-zip-too-many-files');
+            let stat;
+            try {
+                stat = fs.statSync(full);
+            } catch (error) {
+                throw zipError(`webdav-zip-read-failed:${error && error.code ? error.code : String(error)}`);
+            }
+            if (stat.size > ZIP_LIMITS.maxFileBytes) throw zipError('webdav-zip-too-large');
+            totalBytes += stat.size;
+            if (totalBytes > ZIP_LIMITS.maxTotalBytes) throw zipError('webdav-zip-too-large');
+            let data;
+            try {
+                data = fs.readFileSync(full);
+            } catch (error) {
+                throw zipError(`webdav-zip-read-failed:${error && error.code ? error.code : String(error)}`);
+            }
+            files.push({ name: [...relativeParts, entry.name].join('/'), data });
+        }
+    };
+    walk(rootDir, []);
+    return createZipBuffer(files);
+};
 
 function activate(api) {
     // 缓存目录来自 api.storage.paths.cache（需要 filesystem.data）：.../mods-cache/<模组 id>。
@@ -512,6 +760,177 @@ function activate(api) {
         return { ok: true, removed };
     };
 
+    /* ----------------------------------------------------------------- webdav */
+
+    const readWebdavPassword = async () => {
+        try {
+            if (!api.secrets || typeof api.secrets.get !== 'function') return null;
+            const value = await api.secrets.get(WEBDAV_SECRET_KEY);
+            return typeof value === 'string' && value.length > 0 ? value : null;
+        } catch {
+            return null;
+        }
+    };
+
+    const requireWebdavConfig = (raw) => {
+        const normalized = normalizeWebdavConfig(raw);
+        return normalized.ok ? normalized : { ok: false, error: normalized.error };
+    };
+
+    const webdavRequest = async (config, method, url, options = {}) => {
+        const { headers = {}, body = null, maxBytes = 0, timeoutMs = WEBDAV_TIMEOUT_MS, allowStatuses = [] } = options;
+        const password = await readWebdavPassword();
+        const auth = buildWebdavAuthHeader(config.user, password);
+        const controller = new AbortController();
+        const untrack = track(controller);
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const requestHeaders = { ...headers };
+            if (auth) requestHeaders.authorization = auth;
+            const response = await fetch(url, {
+                method,
+                headers: requestHeaders,
+                body: body === null || body === undefined ? undefined : body,
+                signal: controller.signal,
+                redirect: 'manual',
+            });
+            if (response.status >= 300 && response.status < 400) {
+                cancelResponseBody(response);
+                return { ok: false, error: 'webdav-redirect-blocked' };
+            }
+            const allowed = response.ok || allowStatuses.includes(response.status);
+            if (!allowed) {
+                cancelResponseBody(response);
+                if (response.status === 404) return { ok: false, error: 'webdav-not-found' };
+                if (response.status === 401 || response.status === 403) return { ok: false, error: 'webdav-auth-failed' };
+                return { ok: false, error: `webdav-http:${response.status}` };
+            }
+            if (maxBytes > 0) {
+                let buffer;
+                try {
+                    buffer = await readBodyLimited(response, maxBytes, 'webdav-too-large');
+                } catch (error) {
+                    if (error && error.code === 'webdav-too-large') return { ok: false, error: 'webdav-too-large' };
+                    throw error;
+                }
+                return { ok: true, status: response.status, buffer };
+            }
+            cancelResponseBody(response);
+            return { ok: true, status: response.status };
+        } catch (error) {
+            if (controller.signal.aborted) return { ok: false, error: 'webdav-timeout' };
+            return { ok: false, error: `webdav-failed:${String(error && error.message ? error.message : error)}` };
+        } finally {
+            clearTimeout(timer);
+            untrack();
+        }
+    };
+
+    const ensureWebdavDirs = async (config, withMods = false) => {
+        for (let index = 0; index < config.segments.length; index += 1) {
+            const url = webdavUrlFor(config, config.segments.slice(0, index + 1));
+            const res = await webdavRequest(config, 'MKCOL', url, { allowStatuses: [405] });
+            if (!res.ok) return res;
+        }
+        if (!withMods) return { ok: true };
+        const modsUrl = webdavUrlFor(config, [...config.segments, 'mods']);
+        const modsRes = await webdavRequest(config, 'MKCOL', modsUrl, { allowStatuses: [405] });
+        return modsRes.ok ? { ok: true } : modsRes;
+    };
+
+    const uploadWebdavText = async (config, filename, text, contentType) => {
+        const dirs = await ensureWebdavDirs(config);
+        if (!dirs.ok) return dirs;
+        const body = Buffer.from(text, 'utf8');
+        const res = await webdavRequest(config, 'PUT', webdavUrlFor(config, config.segments, filename), {
+            headers: { 'content-type': contentType },
+            body,
+            timeoutMs: WEBDAV_TRANSFER_TIMEOUT_MS,
+        });
+        return res.ok ? { ok: true, bytes: body.length } : res;
+    };
+
+    const uploadWebdavMod = async (request) => {
+        const configResult = requireWebdavConfig(request.config);
+        if (!configResult.ok) return configResult;
+        const id = String(request.id ?? '');
+        const version = String(request.version ?? '');
+        if (!MOD_ID_PATTERN.test(id) || !VERSION_PATTERN.test(version)) return { ok: false, error: 'webdav-bad-mod' };
+        const installed = readInstalled();
+        if (!installed.ok) return installed;
+        const found = installed.mods.find((item) => item.id === id);
+        if (!found) return { ok: false, error: 'webdav-mod-not-installed' };
+        if (String(found.version ?? '') !== version) return { ok: false, error: 'webdav-bad-mod' };
+        const root = resolveModRoot(path.join(userModsDir, found.folder));
+        let zipBuffer;
+        try {
+            zipBuffer = createZipFromDirectory(root);
+        } catch (error) {
+            if (error && error.code) return { ok: false, error: error.code };
+            return { ok: false, error: `webdav-zip-read-failed:${String(error && error.message ? error.message : error)}` };
+        }
+        const dirs = await ensureWebdavDirs(configResult.config, true);
+        if (!dirs.ok) return dirs;
+        const file = `${id}-${version}.zip`;
+        const res = await webdavRequest(configResult.config, 'PUT', webdavUrlFor(configResult.config, [...configResult.config.segments, 'mods'], file), {
+            headers: { 'content-type': 'application/zip' },
+            body: zipBuffer,
+            timeoutMs: WEBDAV_TRANSFER_TIMEOUT_MS,
+        });
+        if (!res.ok) return res;
+        const sha256 = sha256Of(zipBuffer);
+        api.log.info(`已上传 ${id} v${version} 到 WebDAV（${zipBuffer.length} 字节，SHA-256 已计算）`);
+        return { ok: true, id, version, file, size: zipBuffer.length, sha256 };
+    };
+
+    const downloadWebdavMod = async (request) => {
+        const configResult = requireWebdavConfig(request.config);
+        if (!configResult.ok) return configResult;
+        const id = String(request.id ?? '');
+        const version = String(request.version ?? '');
+        const expected = String(request.sha256 ?? '').toLowerCase();
+        if (!MOD_ID_PATTERN.test(id) || !VERSION_PATTERN.test(version) || !SHA256_HEX_PATTERN.test(expected)) {
+            return { ok: false, error: 'webdav-bad-mod' };
+        }
+        const cacheFile = path.join(ensureDirs(), 'packages', `webdav-${id}-${version}.zip`);
+        try {
+            const existing = fs.readFileSync(cacheFile);
+            if (existing.length <= MAX_ARCHIVE_BYTES && sha256Of(existing) === expected) {
+                return { ok: true, path: cacheFile, size: existing.length, cached: true };
+            }
+        } catch {
+            // 没有缓存
+        }
+        const file = `${id}-${version}.zip`;
+        const res = await webdavRequest(configResult.config, 'GET', webdavUrlFor(configResult.config, [...configResult.config.segments, 'mods'], file), {
+            maxBytes: MAX_ARCHIVE_BYTES,
+            timeoutMs: WEBDAV_TRANSFER_TIMEOUT_MS,
+        });
+        if (!res.ok) return res;
+        const buffer = res.buffer;
+        if (buffer.length === 0) return { ok: false, error: 'webdav-empty' };
+        const actual = sha256Of(buffer);
+        if (actual !== expected) {
+            api.log.warn(`WebDAV 快照里的模组包哈希不符：${id}`);
+            return { ok: false, error: 'webdav-checksum-mismatch' };
+        }
+        fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+        const temp = `${cacheFile}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.part`;
+        try {
+            fs.writeFileSync(temp, buffer);
+            fs.renameSync(temp, cacheFile);
+        } catch (error) {
+            try {
+                fs.rmSync(temp, { force: true });
+            } catch {
+                // 清理失败保留原始错误
+            }
+            return { ok: false, error: `webdav-cache-failed:${String(error && error.message ? error.message : error)}` };
+        }
+        api.log.info(`已从 WebDAV 下载 ${id} v${version}（${buffer.length} 字节，SHA-256 已核对）`);
+        return { ok: true, path: cacheFile, size: buffer.length, cached: false };
+    };
+
     /* ------------------------------------------------------------------- rpc */
 
     api.rpc.handle('sync.catalog', (options) => fetchCatalog({ force: options && options.force === true }));
@@ -519,6 +938,72 @@ function activate(api) {
     api.rpc.handle('sync.download', (request) => downloadPackage(request || {}));
     api.rpc.handle('sync.dropPackage', (request) => dropPackage(request || {}));
     api.rpc.handle('sync.prune', () => prunePackages());
+
+    api.rpc.handle('webdav.uploadList', async (request = {}) => {
+        const configResult = requireWebdavConfig(request.config);
+        if (!configResult.ok) return configResult;
+        const text = typeof request.text === 'string' ? request.text : '';
+        if (text.length === 0 || Buffer.byteLength(text, 'utf8') > WEBDAV_LIST_MAX_BYTES) {
+            return { ok: false, error: 'webdav-list-invalid' };
+        }
+        return uploadWebdavText(configResult.config, WEBDAV_LIST_FILE, text, 'application/json; charset=utf-8');
+    });
+
+    api.rpc.handle('webdav.fetchList', async (request = {}) => {
+        const configResult = requireWebdavConfig(request.config);
+        if (!configResult.ok) return configResult;
+        const res = await webdavRequest(configResult.config, 'GET', webdavUrlFor(configResult.config, configResult.config.segments, WEBDAV_LIST_FILE), {
+            maxBytes: WEBDAV_LIST_MAX_BYTES,
+            timeoutMs: WEBDAV_TIMEOUT_MS,
+        });
+        if (!res.ok) return res;
+        return { ok: true, text: res.buffer.toString('utf8'), bytes: res.buffer.length };
+    });
+
+    api.rpc.handle('webdav.uploadMod', async (request = {}) => uploadWebdavMod(request));
+
+    api.rpc.handle('webdav.uploadManifest', async (request = {}) => {
+        const configResult = requireWebdavConfig(request.config);
+        if (!configResult.ok) return configResult;
+        const manifest = normalizeSnapshot({
+            format: WEBDAV_SNAPSHOT_FORMAT,
+            version: WEBDAV_SNAPSHOT_VERSION,
+            exportedAt: typeof request.exportedAt === 'string' ? request.exportedAt : new Date().toISOString(),
+            mods: request.mods,
+        });
+        if (!manifest) return { ok: false, error: 'webdav-invalid-manifest' };
+        const uploaded = await uploadWebdavText(
+            configResult.config,
+            WEBDAV_MANIFEST_FILE,
+            JSON.stringify(manifest, null, 2),
+            'application/json; charset=utf-8',
+        );
+        if (!uploaded.ok) return uploaded;
+        api.log.info(`已上传模组快照清单到 WebDAV（${manifest.mods.length} 个模组）`);
+        return { ok: true, count: manifest.mods.length, bytes: uploaded.bytes };
+    });
+
+    api.rpc.handle('webdav.fetchManifest', async (request = {}) => {
+        const configResult = requireWebdavConfig(request.config);
+        if (!configResult.ok) return configResult;
+        const res = await webdavRequest(configResult.config, 'GET', webdavUrlFor(configResult.config, configResult.config.segments, WEBDAV_MANIFEST_FILE), {
+            maxBytes: WEBDAV_MANIFEST_MAX_BYTES,
+            timeoutMs: WEBDAV_TIMEOUT_MS,
+        });
+        if (!res.ok) return res;
+        let parsed;
+        try {
+            const text = res.buffer.toString('utf8');
+            parsed = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+        } catch {
+            return { ok: false, error: 'webdav-invalid-manifest' };
+        }
+        const manifest = normalizeSnapshot(parsed);
+        if (!manifest) return { ok: false, error: 'webdav-invalid-manifest' };
+        return { ok: true, format: manifest.format, version: manifest.version, exportedAt: manifest.exportedAt, mods: manifest.mods };
+    });
+
+    api.rpc.handle('webdav.downloadMod', async (request = {}) => downloadWebdavMod(request));
 
     if (typeof api.onDispose === 'function') {
         api.onDispose(() => {
@@ -543,8 +1028,23 @@ module.exports.__test = {
     CATALOG_URL,
     CATALOG_FORMAT,
     MAX_ARCHIVE_BYTES,
+    WEBDAV_LIST_FILE,
+    WEBDAV_MANIFEST_FILE,
+    WEBDAV_SNAPSHOT_FORMAT,
+    WEBDAV_SNAPSHOT_VERSION,
+    WEBDAV_SECRET_KEY,
+    ZIP_LIMITS,
     resolveDownloadUrl,
     resolvePreviewUrl,
     normalizeEntry,
     normalizeCatalog,
+    isLoopbackHost,
+    normalizeWebdavConfig,
+    webdavUrlFor,
+    buildWebdavAuthHeader,
+    normalizeSnapshotEntry,
+    normalizeSnapshot,
+    crc32,
+    createZipBuffer,
+    createZipFromDirectory,
 };
