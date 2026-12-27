@@ -17,8 +17,11 @@ const CATALOG_ORIGIN = 'https://folium-compound.cielaniska.top';
 const CATALOG_URL = `${CATALOG_ORIGIN}/catalog.json`;
 const CATALOG_FORMAT = 'folium-market-catalog';
 
-/** WebDAV 用户配置存放在宿主设置里；密码单独由宿主加密存储（secret 字段）。 */
+/** WebDAV 用户配置存放在宿主设置里；密码与它绑定的规范化地址/账号分开由宿主加密存储。 */
 const WEBDAV_SECRET_KEY = 'webdavPassword';
+const WEBDAV_BINDING_SECRET_KEY = 'webdavPasswordBinding';
+const WEBDAV_BINDING_FORMAT = 'mod-sync-webdav-binding';
+const WEBDAV_BINDING_VERSION = 1;
 const WEBDAV_TIMEOUT_MS = 15000;
 const WEBDAV_TRANSFER_TIMEOUT_MS = 120000;
 const WEBDAV_LIST_FILE = 'folia-mod-list.json';
@@ -285,6 +288,41 @@ const buildWebdavAuthHeader = (user, password) => {
     if (!user && !password) return null;
     const token = Buffer.from(`${user}:${password ?? ''}`, 'utf8').toString('base64');
     return `Basic ${token}`;
+};
+
+/** 密码绑定记录：规范化服务器地址 + 账号 + 密码哈希，三项必须与当前配置和密码一致才允许发 Basic Auth。 */
+const serializeWebdavBinding = (config, password) => JSON.stringify({
+    format: WEBDAV_BINDING_FORMAT,
+    version: WEBDAV_BINDING_VERSION,
+    serverUrl: config.baseUrl,
+    user: config.user,
+    passwordHash: sha256Of(Buffer.from(String(password ?? ''), 'utf8')),
+});
+
+const parseWebdavBinding = (raw) => {
+    if (typeof raw !== 'string' || raw.length === 0) return null;
+    let data;
+    try {
+        data = JSON.parse(raw);
+    } catch {
+        return null;
+    }
+    if (!isObject(data)
+        || data.format !== WEBDAV_BINDING_FORMAT
+        || Number(data.version) !== WEBDAV_BINDING_VERSION
+        || typeof data.serverUrl !== 'string'
+        || typeof data.user !== 'string'
+        || typeof data.passwordHash !== 'string'
+        || !SHA256_HEX_PATTERN.test(data.passwordHash)) {
+        return null;
+    }
+    const normalized = normalizeWebdavConfig({ url: data.serverUrl, user: data.user, dir: 'mod-sync' });
+    if (!normalized.ok) return null;
+    return {
+        serverUrl: normalized.config.baseUrl,
+        user: normalized.config.user,
+        passwordHash: data.passwordHash,
+    };
 };
 
 const normalizeSnapshotEntry = (entry) => {
@@ -773,13 +811,42 @@ function activate(api) {
 
     /* ----------------------------------------------------------------- webdav */
 
-    const readWebdavPassword = async () => {
+    const readWebdavSecret = async (key) => {
         try {
             if (!api.secrets || typeof api.secrets.get !== 'function') return null;
-            const value = await api.secrets.get(WEBDAV_SECRET_KEY);
+            const value = await api.secrets.get(key);
             return typeof value === 'string' && value.length > 0 ? value : null;
         } catch {
             return null;
+        }
+    };
+
+    /**
+     * 读取密码并核对绑定：没有密码 → none（可匿名请求）；旧配置没有绑定记录 → unbound；
+     * 地址/账号/密码哈希任一对不上 → mismatch；两者 unbound/mismatch 都不允许带密码发请求。
+     */
+    const readWebdavCredential = async (config) => {
+        const password = await readWebdavSecret(WEBDAV_SECRET_KEY);
+        if (!password) return { state: 'none' };
+        const binding = parseWebdavBinding(await readWebdavSecret(WEBDAV_BINDING_SECRET_KEY));
+        if (!binding) return { state: 'unbound' };
+        const passwordHash = sha256Of(Buffer.from(password, 'utf8'));
+        if (binding.serverUrl !== config.baseUrl || binding.user !== config.user || binding.passwordHash !== passwordHash) {
+            return { state: 'mismatch' };
+        }
+        return { state: 'bound', password };
+    };
+
+    const writeWebdavBinding = async (config, password) => {
+        if (!api.secrets || typeof api.secrets.set !== 'function') {
+            return { ok: false, error: 'webdav-secrets-unavailable' };
+        }
+        try {
+            await api.secrets.set(WEBDAV_BINDING_SECRET_KEY, serializeWebdavBinding(config, password));
+            return { ok: true, state: 'bound' };
+        } catch (error) {
+            api.log.warn('WebDAV 密码绑定写入失败', error);
+            return { ok: false, error: 'webdav-binding-write-failed' };
         }
     };
 
@@ -790,7 +857,11 @@ function activate(api) {
 
     const webdavRequest = async (config, method, url, options = {}) => {
         const { headers = {}, body = null, maxBytes = 0, timeoutMs = WEBDAV_TIMEOUT_MS, allowStatuses = [] } = options;
-        const password = await readWebdavPassword();
+        const credential = await readWebdavCredential(config);
+        if (credential.state === 'unbound' || credential.state === 'mismatch') {
+            return { ok: false, error: 'webdav-password-unbound' };
+        }
+        const password = credential.state === 'bound' ? credential.password : null;
         const auth = buildWebdavAuthHeader(config.user, password);
         const controller = new AbortController();
         const untrack = track(controller);
@@ -952,6 +1023,21 @@ function activate(api) {
     api.rpc.handle('sync.dropPackage', (request) => dropPackage(request || {}));
     api.rpc.handle('sync.prune', () => prunePackages());
 
+    api.rpc.handle('webdav.passwordStatus', async (request = {}) => {
+        const configResult = requireWebdavConfig(request.config);
+        if (!configResult.ok) return configResult;
+        const credential = await readWebdavCredential(configResult.config);
+        return { ok: true, state: credential.state };
+    });
+
+    api.rpc.handle('webdav.bindPassword', async (request = {}) => {
+        const configResult = requireWebdavConfig(request.config);
+        if (!configResult.ok) return configResult;
+        const password = await readWebdavSecret(WEBDAV_SECRET_KEY);
+        if (!password) return { ok: false, error: 'webdav-password-missing' };
+        return writeWebdavBinding(configResult.config, password);
+    });
+
     api.rpc.handle('webdav.uploadList', async (request = {}) => {
         const configResult = requireWebdavConfig(request.config);
         if (!configResult.ok) return configResult;
@@ -1046,6 +1132,9 @@ module.exports.__test = {
     WEBDAV_SNAPSHOT_FORMAT,
     WEBDAV_SNAPSHOT_VERSION,
     WEBDAV_SECRET_KEY,
+    WEBDAV_BINDING_SECRET_KEY,
+    WEBDAV_BINDING_FORMAT,
+    WEBDAV_BINDING_VERSION,
     ZIP_LIMITS,
     resolveDownloadUrl,
     resolvePreviewUrl,
@@ -1055,6 +1144,8 @@ module.exports.__test = {
     normalizeWebdavConfig,
     webdavUrlFor,
     buildWebdavAuthHeader,
+    serializeWebdavBinding,
+    parseWebdavBinding,
     normalizeSnapshotEntry,
     normalizeSnapshot,
     crc32,

@@ -24,8 +24,12 @@ export const MOD_SNAPSHOT_VERSION = 1;
 export const SYNC_MODES = Object.freeze(['webdav-mods', 'json', 'webdav-json']);
 export const DEFAULT_SYNC_MODE = 'json';
 export const WEBDAV_SECRET_KEY = 'webdavPassword';
+export const WEBDAV_BINDING_SECRET_KEY = 'webdavPasswordBinding';
+export const WEBDAV_BINDING_FORMAT = 'mod-sync-webdav-binding';
+export const WEBDAV_BINDING_VERSION = 1;
 export const WEBDAV_DIR_DEFAULT = 'mod-sync';
 const WEBDAV_DIR_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 
 const JES_ADDON_SYMBOL = Symbol.for('jes.addons.v1');
 /** 本模组自己的 id：同步列表里如果包含它自己且要更新，放到整批最后。 */
@@ -83,7 +87,7 @@ const TEXT = Object.freeze({
     'toggle.on': '已开启',
     'toggle.off': '已关闭',
     'webdav.configTitle': 'WebDAV 配置',
-    'webdav.configHint': '地址只支持 HTTPS（本机回环地址允许 HTTP）。密码保存在系统加密的密钥存储里，不会写入配置、JSON 或日志。',
+    'webdav.configHint': '地址只支持 HTTPS（本机回环地址允许 HTTP）。密码保存在系统加密的密钥存储里，并与当前确认的地址和账号绑定，不会写入配置、JSON 或日志。',
     'webdav.url': 'WebDAV 地址',
     'webdav.user': '用户名（可留空）',
     'webdav.password': '密码或应用密码',
@@ -92,6 +96,11 @@ const TEXT = Object.freeze({
     'webdav.passwordSaved': '已保存（留空保持不变）',
     'webdav.passwordUnset': '未设置',
     'webdav.passwordSet': '已设置',
+    'webdav.passwordNeedsBinding': '已保存，但尚未绑定到当前地址和账号；请重新输入密码，或点击下方确认使用',
+    'webdav.passwordBindingMismatch': '已保存的密码属于其他地址或账号；请重新输入密码，或点击下方确认改绑到当前地址和账号',
+    'webdav.confirmPassword': '确认对当前地址和账号使用已保存密码',
+    'webdav.passwordBound': '已确认：保存的密码绑定到当前地址和账号',
+    'webdav.confirmFailed': '确认 WebDAV 密码绑定失败：{error}',
     'webdav.save': '保存 WebDAV 配置',
     'webdav.saved': 'WebDAV 配置已保存',
     'webdav.saveFailed': '保存 WebDAV 配置失败：{error}',
@@ -220,6 +229,9 @@ const TEXT = Object.freeze({
     'error.webdav-zip-read-failed': '读取模组目录失败（{value}）',
     'error.webdav-cache-failed': '写入模组缓存失败：{value}',
     'error.webdav-secrets-unavailable': '系统加密密钥存储不可用，无法读取 WebDAV 密码',
+    'error.webdav-password-unbound': 'WebDAV 密码尚未绑定到当前地址和账号，请重新输入密码或确认使用已保存密码',
+    'error.webdav-password-missing': '没有已保存的 WebDAV 密码，请先输入密码并保存',
+    'error.webdav-binding-write-failed': '无法保存 WebDAV 密码绑定信息，请重试',
     'error.unknown': '未知错误：{value}',
   },
   en: {
@@ -271,7 +283,7 @@ const TEXT = Object.freeze({
     'toggle.on': 'On',
     'toggle.off': 'Off',
     'webdav.configTitle': 'WebDAV settings',
-    'webdav.configHint': 'Only HTTPS addresses are allowed (HTTP is allowed for loopback hosts). The password is kept in the system-encrypted secret store, never in settings, JSON or logs.',
+    'webdav.configHint': 'Only HTTPS addresses are allowed (HTTP is allowed for loopback hosts). The password is kept in the system-encrypted secret store and bound to the confirmed address and account; never in settings, JSON or logs.',
     'webdav.url': 'WebDAV URL',
     'webdav.user': 'Username (optional)',
     'webdav.password': 'Password or app password',
@@ -280,6 +292,11 @@ const TEXT = Object.freeze({
     'webdav.passwordSaved': 'Saved (leave blank to keep)',
     'webdav.passwordUnset': 'Not set',
     'webdav.passwordSet': 'Set',
+    'webdav.passwordNeedsBinding': 'Saved, but not bound to the current address and account; re-enter the password or confirm below',
+    'webdav.passwordBindingMismatch': 'The saved password belongs to another address or account; re-enter it or confirm rebinding it below',
+    'webdav.confirmPassword': 'Confirm the saved password for the current address and account',
+    'webdav.passwordBound': 'Confirmed: the saved password is bound to the current address and account',
+    'webdav.confirmFailed': 'Could not confirm the WebDAV password binding: {error}',
     'webdav.save': 'Save WebDAV settings',
     'webdav.saved': 'WebDAV settings saved',
     'webdav.saveFailed': 'Could not save WebDAV settings: {error}',
@@ -408,6 +425,9 @@ const TEXT = Object.freeze({
     'error.webdav-zip-read-failed': 'Could not read the mod folder ({value})',
     'error.webdav-cache-failed': 'Could not write the mod cache: {value}',
     'error.webdav-secrets-unavailable': 'The OS-encrypted secret store is unavailable, so the WebDAV password cannot be read',
+    'error.webdav-password-unbound': 'The saved WebDAV password is not bound to the current address and account; re-enter it or confirm using the saved password',
+    'error.webdav-password-missing': 'No saved WebDAV password; enter and save one first',
+    'error.webdav-binding-write-failed': 'Could not save the WebDAV password binding; try again',
     'error.unknown': 'Unknown error: {value}',
   },
 });
@@ -489,6 +509,42 @@ export const normalizeWebdavConfig = (raw) => {
   }
   const user = typeof input.user === 'string' ? input.user.trim() : '';
   return { ok: true, config: { url: text, user, dir: parts.join('/') } };
+};
+
+/** 与主进程 baseUrl 同口径的规范化绑定目标：只含服务地址与账号，不含远程目录。 */
+export const webdavBindingTargetOf = (raw) => {
+  const normalized = normalizeWebdavConfig(raw);
+  if (!normalized.ok) return null;
+  let parsed;
+  try {
+    parsed = new URL(normalized.config.url);
+  } catch {
+    return null;
+  }
+  if (!parsed.pathname.endsWith('/')) parsed.pathname += '/';
+  return { serverUrl: parsed.toString(), user: normalized.config.user };
+};
+
+export const parseWebdavBinding = (value) => {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  let data;
+  try {
+    data = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!isObject(data)
+      || data.format !== WEBDAV_BINDING_FORMAT
+      || Number(data.version) !== WEBDAV_BINDING_VERSION
+      || typeof data.serverUrl !== 'string'
+      || typeof data.user !== 'string'
+      || typeof data.passwordHash !== 'string'
+      || !SHA256_HEX_PATTERN.test(data.passwordHash)) {
+    return null;
+  }
+  const target = webdavBindingTargetOf({ url: data.serverUrl, user: data.user });
+  if (!target) return null;
+  return { ...target, passwordHash: data.passwordHash };
 };
 
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -1159,6 +1215,8 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   let pendingMode = null;
   let retryButton = null;
   let webdavPasswordSet = false;
+  let webdavBindingState = 'none';
+  let webdavPasswordRefreshSeq = 0;
   let unsubscribeSettings = null;
   let unsubscribeSecrets = null;
 
@@ -1252,11 +1310,15 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   const webdavDirInput = inputValue(WEBDAV_DIR_DEFAULT);
   webdavDirInput.setAttribute('data-field', 'webdav-dir');
   const webdavPasswordState = el('div', { fontSize: '11px', opacity: '0.58' }, '');
+  webdavPasswordInput.addEventListener('input', () => syncButtons());
   const webdavFeedback = el('div', { fontSize: '12px' }, '');
   const saveWebdavButton = button(t('webdav.save'), true);
   saveWebdavButton.setAttribute('data-action', 'webdav-save');
   const clearWebdavPasswordButton = button(t('webdav.clearPassword'));
   clearWebdavPasswordButton.setAttribute('data-action', 'webdav-clear-password');
+  const confirmWebdavPasswordButton = button(t('webdav.confirmPassword'));
+  confirmWebdavPasswordButton.setAttribute('data-action', 'webdav-confirm-password');
+  confirmWebdavPasswordButton.style.display = 'none';
   webdavCard.append(
     el('div', { fontSize: '14px', fontWeight: '600' }, t('webdav.configTitle')),
     el('div', { fontSize: '12px', opacity: '0.68' }, t('webdav.configHint')),
@@ -1270,7 +1332,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         webdavPasswordState),
       field(t('webdav.dir'), webdavDirInput)),
     el('div', { fontSize: '11px', opacity: '0.58' }, t('webdav.dirHint')),
-    el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, saveWebdavButton, clearWebdavPasswordButton),
+    el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, saveWebdavButton, clearWebdavPasswordButton, confirmWebdavPasswordButton),
     webdavFeedback,
   );
 
@@ -1381,6 +1443,8 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     for (const input of [webdavUrlInput, webdavUserInput, webdavPasswordInput, webdavDirInput]) input.disabled = locked;
     saveWebdavButton.disabled = locked;
     clearWebdavPasswordButton.disabled = locked;
+    confirmWebdavPasswordButton.disabled = locked || webdavPasswordInput.value.length > 0
+      || !(webdavBindingState === 'unbound' || webdavBindingState === 'mismatch');
     chooseButton.disabled = locked;
     startButton.disabled = busy || completed || loadingPlan || !catalogState || !pendingDocument || actionable === 0;
     startButton.textContent = actionable > 0 ? t('import.start', { count: actionable }) : t('import.nothing');
@@ -1426,18 +1490,60 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   };
 
   const refreshWebdavPasswordState = async () => {
-    if (!secrets) {
-      webdavPasswordSet = false;
-    } else {
+    const seq = ++webdavPasswordRefreshSeq;
+    let hasPassword = false;
+    if (secrets) {
       try {
-        webdavPasswordSet = (await secrets.has(WEBDAV_SECRET_KEY)) === true;
+        hasPassword = (await secrets.has(WEBDAV_SECRET_KEY)) === true;
       } catch {
-        webdavPasswordSet = false;
+        hasPassword = false;
       }
     }
-    setText(webdavPasswordState, webdavPasswordSet ? t('webdav.passwordSet') : t('webdav.passwordUnset'));
+    if (seq !== webdavPasswordRefreshSeq) return;
+    webdavPasswordSet = hasPassword;
+    let state = 'none';
+    if (hasPassword) {
+      const values = settingsValues();
+      const normalized = normalizeWebdavConfig({
+        url: values.webdavUrl,
+        user: values.webdavUser,
+        dir: values.webdavDir,
+      });
+      if (!normalized.ok) {
+        state = 'mismatch';
+      } else {
+        let res;
+        try {
+          res = await rpc('webdav.passwordStatus', { config: normalized.config });
+        } catch (error) {
+          res = { ok: false, error: String(error?.message || error) };
+        }
+        if (seq !== webdavPasswordRefreshSeq) return;
+        if (res && res.ok === true && (res.state === 'bound' || res.state === 'unbound' || res.state === 'mismatch' || res.state === 'none')) {
+          state = res.state;
+          if (state === 'none') webdavPasswordSet = false;
+        } else {
+          // 状态核对失败时按未绑定处理：宁可显示确认按钮，也不在界面误报已绑定。
+          state = 'mismatch';
+        }
+      }
+    }
+    webdavBindingState = state;
+    const stateKey = state === 'bound'
+      ? 'webdav.passwordSet'
+      : state === 'unbound'
+        ? 'webdav.passwordNeedsBinding'
+        : state === 'mismatch'
+          ? 'webdav.passwordBindingMismatch'
+          : 'webdav.passwordUnset';
+    setText(webdavPasswordState, t(stateKey));
     webdavPasswordInput.placeholder = webdavPasswordSet ? t('webdav.passwordSaved') : '';
+    confirmWebdavPasswordButton.style.display = (state === 'unbound' || state === 'mismatch') ? '' : 'none';
+    syncButtons();
   };
+
+  /** 已保存密码必须与当前规范化地址/账号匹配；没有密码时允许匿名请求。 */
+  const webdavPasswordReady = () => !webdavPasswordSet || webdavBindingState === 'bound';
 
   const commitWebdavForm = async () => {
     const normalized = normalizeWebdavConfig({
@@ -1447,21 +1553,34 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     });
     if (!normalized.ok) return normalized;
     const typedPassword = webdavPasswordInput.value;
-    if (typedPassword.length > 0 && (!secrets || typeof secrets.set !== 'function')) {
-      return { ok: false, error: 'webdav-secrets-unavailable' };
-    }
     if (typedPassword.length > 0) {
+      if (!secrets || typeof secrets.set !== 'function') {
+        return { ok: false, error: 'webdav-secrets-unavailable' };
+      }
       try {
         await secrets.set(WEBDAV_SECRET_KEY, typedPassword);
       } catch (error) {
         return { ok: false, error: String(error && error.message ? error.message : error) };
       }
+      // 密码写入后让主进程把它与规范化地址/账号/哈希绑定；失败就清掉刚写入的密码，
+      // 避免留下无法核对来源的凭据。
+      let boundRes;
+      try {
+        boundRes = await rpc('webdav.bindPassword', { config: normalized.config });
+      } catch (error) {
+        boundRes = { ok: false, error: String(error && error.message ? error.message : error) };
+      }
+      if (!boundRes || boundRes.ok !== true) {
+        try { await secrets.set(WEBDAV_SECRET_KEY, null); } catch { /* 清理失败时主进程也会因绑定不匹配拒绝发送 */ }
+        await refreshWebdavPasswordState();
+        return { ok: false, error: (boundRes && boundRes.error) || 'webdav-binding-write-failed' };
+      }
       webdavPasswordInput.value = '';
-      await refreshWebdavPasswordState();
     }
     if (settings && typeof settings.set === 'function') {
       settings.set({ webdavUrl: normalized.config.url, webdavUser: normalized.config.user, webdavDir: normalized.config.dir });
     }
+    await refreshWebdavPasswordState();
     return { ok: true, config: normalized.config };
   };
 
@@ -1493,11 +1612,50 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     syncButtons();
     try {
       await secrets.set(WEBDAV_SECRET_KEY, null);
+      if (typeof secrets.set === 'function') {
+        try { await secrets.set(WEBDAV_BINDING_SECRET_KEY, null); } catch { /* 密码已清，残留绑定记录无法再被使用 */ }
+      }
       await refreshWebdavPasswordState();
       setFeedback(webdavFeedback, t('webdav.passwordCleared'), 'ok');
       toast(t('webdav.passwordCleared'), 'success');
     } catch (error) {
       setFeedback(webdavFeedback, t('webdav.saveFailed', { error: describeError(String(error?.message || error), t) }), 'err');
+    } finally {
+      busy = false;
+      syncButtons();
+    }
+  });
+
+  confirmWebdavPasswordButton.addEventListener('click', async () => {
+    if (isLocked() || webdavPasswordInput.value.length > 0) return;
+    busy = true;
+    syncButtons();
+    try {
+      const normalized = normalizeWebdavConfig({
+        url: webdavUrlInput.value,
+        user: webdavUserInput.value,
+        dir: webdavDirInput.value,
+      });
+      if (!normalized.ok) {
+        setFeedback(webdavFeedback, t('webdav.confirmFailed', { error: describeError(normalized.error, t) }), 'err');
+        return;
+      }
+      let res;
+      try {
+        res = await rpc('webdav.bindPassword', { config: normalized.config });
+      } catch (error) {
+        res = { ok: false, error: String(error?.message || error) };
+      }
+      if (!res || res.ok !== true) {
+        setFeedback(webdavFeedback, t('webdav.confirmFailed', { error: describeError(res && res.error, t) }), 'err');
+        return;
+      }
+      if (settings && typeof settings.set === 'function') {
+        settings.set({ webdavUrl: normalized.config.url, webdavUser: normalized.config.user, webdavDir: normalized.config.dir });
+      }
+      await refreshWebdavPasswordState();
+      setFeedback(webdavFeedback, t('webdav.passwordBound'), 'ok');
+      toast(t('webdav.passwordBound'), 'success');
     } finally {
       busy = false;
       syncButtons();
@@ -1722,6 +1880,12 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         setFeedback(wdJsonMessage, t('wdJson.uploadFailed', { error: describeError(configResult.error, t) }), 'err');
         return;
       }
+      if (!webdavPasswordReady()) {
+        const message = t('wdJson.uploadFailed', { error: describeError('webdav-password-unbound', t) });
+        setFeedback(wdJsonMessage, message, 'err');
+        toast(message, 'error');
+        return;
+      }
       const { entries } = await gatherEntries();
       const text = serializeModList(entries);
       let res;
@@ -1759,6 +1923,13 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       const configResult = await commitWebdavForm();
       if (!configResult.ok) {
         setFeedback(wdJsonMessage, t('wdJson.fetchFailed', { error: describeError(configResult.error, t) }), 'err');
+        return;
+      }
+      if (!webdavPasswordReady()) {
+        const message = t('wdJson.fetchFailed', { error: describeError('webdav-password-unbound', t) });
+        resetPlanState();
+        setFeedback(wdJsonMessage, message, 'err');
+        showFileState('', message);
         return;
       }
       let res;
@@ -1891,6 +2062,12 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         setFeedback(wdUploadMessage, t('wdMods.uploadFailed', { error: describeError(configResult.error, t) }), 'err');
         return;
       }
+      if (!webdavPasswordReady()) {
+        const message = t('wdMods.uploadFailed', { error: describeError('webdav-password-unbound', t) });
+        setFeedback(wdUploadMessage, message, 'err');
+        toast(message, 'error');
+        return;
+      }
       const { entries } = await gatherEntries();
       if (!entries.length) {
         setText(wdUploadSummary, t('wdMods.uploadEmpty'));
@@ -1956,6 +2133,11 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       const configResult = await commitWebdavForm();
       if (!configResult.ok) {
         setFeedback(wdFetchMessage, t('wdMods.fetchFailed', { error: describeError(configResult.error, t) }), 'err');
+        return;
+      }
+      if (!webdavPasswordReady()) {
+        clearWebdavPlan();
+        setFeedback(wdFetchMessage, t('wdMods.fetchFailed', { error: describeError('webdav-password-unbound', t) }), 'err');
         return;
       }
       let manifestRes;
@@ -2024,6 +2206,8 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       const configResult = await commitWebdavForm();
       if (!configResult.ok) {
         setFeedback(wdSummaryEl, t('status.failed', { error: describeError(configResult.error, t) }), 'err');
+      } else if (!webdavPasswordReady()) {
+        setFeedback(wdSummaryEl, t('status.failed', { error: describeError('webdav-password-unbound', t) }), 'err');
       } else {
         result = await executeWebdavPlan({
           plan: runPlan,
@@ -2119,6 +2303,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       }
       refreshAutoEnableButton();
       refreshWebdavForm();
+      void refreshWebdavPasswordState();
       syncButtons();
     });
   }
@@ -2212,7 +2397,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   if (secrets && typeof secrets.subscribe === 'function') {
     try {
       unsubscribeSecrets = secrets.subscribe((key) => {
-        if (key === WEBDAV_SECRET_KEY) void refreshWebdavPasswordState();
+        if (key === WEBDAV_SECRET_KEY || key === WEBDAV_BINDING_SECRET_KEY) void refreshWebdavPasswordState();
       });
     } catch {
       unsubscribeSecrets = null;
@@ -2339,10 +2524,20 @@ export default async function activate(folium) {
           group: { 'zh-CN': 'WebDAV 配置', en: 'WebDAV settings' },
           label: { 'zh-CN': '密码或应用密码', en: 'Password or app password' },
           description: {
-            'zh-CN': '保存在系统加密的密钥存储里，不进设置值、配置导出或日志；只会由本模组主进程发给 WebDAV 服务器。',
-            en: 'Kept in the OS-encrypted secret store; never in settings values, config export or logs; only this mod main process sends it to the WebDAV server.',
+            'zh-CN': '保存在系统加密的密钥存储里，并与确认的规范化地址和账号绑定；不进设置值、配置导出或日志。切换地址或账号后需要重新输入或明确确认。',
+            en: 'Kept in the OS-encrypted secret store and bound to the confirmed normalized address and account; never in settings values, config export or logs. Switching address or account requires re-entering or explicit confirmation.',
           },
           placeholder: '密码或应用密码',
+        },
+        {
+          key: 'webdavPasswordBinding',
+          type: 'secret',
+          group: { 'zh-CN': 'WebDAV 配置', en: 'WebDAV settings' },
+          label: { 'zh-CN': 'WebDAV 密码绑定', en: 'WebDAV password binding' },
+          description: {
+            'zh-CN': '内部绑定记录（规范化地址、账号与密码哈希），由模组随密码维护；不进设置值、配置导出或日志。',
+            en: 'Internal binding record (normalized address, account and password hash), maintained with the password; never in settings values, config export or logs.',
+          },
         },
         {
           key: 'webdavDir',

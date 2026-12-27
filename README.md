@@ -19,7 +19,7 @@
 
 - 地址仅支持 `https://`（`127.x`、`localhost`、`::1` 等本机回环地址允许 `http://`），不能带用户名/密码/查询参数；不跟随跳转。
 - 远程目录默认 `mod-sync`，相对基础地址拼接；只允许字母、数字、点、下划线、连字符（可用 `/` 分多级）。
-- 密码用宿主的 `secret` 设置字段（`webdavPassword`）保存：由系统凭据存储加密，不进设置值、配置导出、JSON 或日志；`main` 进程只在请求 WebDAV 时把它放进 Basic Auth 头。用户名和远程目录存在普通设置里。留空用户名与密码时不带认证头。
+- 密码用宿主的 `secret` 设置字段（`webdavPassword`）保存：由系统凭据存储加密，不进设置值、配置导出、JSON 或日志；`main` 进程只在请求 WebDAV 时把它放进 Basic Auth 头。密码同时通过隐藏的 `secret` 字段 `webdavPasswordBinding` 绑定到规范化后的服务地址、账号与密码哈希：切换地址、改变账号、导入设置或旧版本没有绑定时，密码请求会暂停，直到重新输入密码或在页面里明确确认把已保存密码改绑到当前地址和账号。用户名和远程目录存在普通设置里。留空用户名与密码时不带认证头。
 
 远程目录布局（全部位于 `<WebDAV 地址><远程目录>/` 下）：
 
@@ -99,7 +99,7 @@ mods/<id>-<version>.zip     # 每个用户安装模组的目录 zip
 - **不碰 `mod-system.json`**：模组启用状态只经 `window.electron.mods.setModEnabled` 走宿主自己的确认与写入；不绕过或模拟原生确认窗；不直接读写 `userData/mod-system.json`。
 - **网络行为**：
   - 官方市场 `https://folium-compound.cielaniska.top`：目录与下载都不跟随跳转（catalog 仅 304 协商例外，其余 3xx 一律拒绝）；下载地址必须是同源且 `/downloads/` 下（拒绝跨源、相对路径逃逸、带凭据的 URL）；封面字段也限制同源 `/previews/`；下载后强制核对目录声明的 SHA-256。
-  - **用户配置的 WebDAV 服务器**（方式一、三）：仅 `https://`，本机回环地址（`127.x`/`localhost`/`::1`）允许 `http://`；所有请求不跟随跳转（3xx 拒绝）；只在用户点击上传/下载时连接；只访问配置地址 + 远程目录下的固定文件名与 `mods/<id>-<version>.zip`，不列出/不删除远端文件；Basic Auth 密码来自宿主加密 secret 字段 `webdavPassword`，不写日志、不进 RPC 返回值、不导出；上传内容为用户安装模组目录的 zip 与清单（方式一）或 `folia-mod-list` JSON（方式三），下载的 zip 核对清单 SHA-256 后才交给宿主安装器。
+  - **用户配置的 WebDAV 服务器**（方式一、三）：仅 `https://`，本机回环地址（`127.x`/`localhost`/`::1`）允许 `http://`；所有请求不跟随跳转（3xx 拒绝）；只在用户点击上传/下载时连接；只访问配置地址 + 远程目录下的固定文件名与 `mods/<id>-<version>.zip`，不列出/不删除远端文件；Basic Auth 密码来自宿主加密 secret 字段 `webdavPassword`，并与规范化服务地址、账号及密码哈希绑定（`webdavPasswordBinding`）；地址/账号切换、导入设置或旧配置没有绑定时暂停带密码请求，直到重新输入或明确确认；不写日志、不进 RPC 返回值、不导出；上传内容为用户安装模组目录的 zip 与清单（方式一）或 `folia-mod-list` JSON（方式三），下载的 zip 核对清单 SHA-256 后才交给宿主安装器。
   - 不连接任何其他主机，不发送本机路径、凭据或未在界面说明的数据。
 
 ## 与 JES 的附加组件约定（可选）
@@ -133,7 +133,7 @@ mods/<id>-<version>.zip     # 每个用户安装模组的目录 zip
 
 - **Permissions / 权限说明**：`filesystem.data` —— 用于本模组自己的缓存目录 `api.storage.paths.cache`（保存官方目录缓存、下载的模组包缓存与 WebDAV 下载缓存），并从该缓存路径向上两级推导出 `userData` 后**只读**扫描 `userData/mods/*/mod.json` 判断已安装模组、以及在用户点击「上传全部模组」时只读模组目录生成 zip（与已签名模组 `mod-market` 相同做法）；不写 `userData/mods`、不修改用户已有模组文件。其余不需要任何权限。embedOrigins：无；experimental：无。
 - **额外使用的宿主预加载接口**：`window.electron.mods.listMods()` / `installModFromZip(path)` / `setModEnabled(id, true)`（模组面板预加载桥）。公开的 `folium.*` 契约尚未提供安装/启用/列出模组的 API；本模组沿用已签名模组 `mod-market 1.0.2` 的同一路径，安装由宿主安装器完成校验与落盘，启用每次都弹宿主原生确认窗（可取消），不直接读写 `userData/mods` 或 `mod-system.json`。
-- **网络行为**：① 官方模组市场 `https://folium-compound.cielaniska.top`（`GET /catalog.json` 与同源 `/downloads/` 下的 zip），不跟随跳转，下载后核对目录声明的 SHA-256；② 用户主动配置的 WebDAV 服务器（仅 `https://`，本机回环地址允许 `http://`；不跟随跳转；仅在用户点击上传/下载时连接；使用 Basic Auth，密码保存在宿主加密 `secret` 字段，不写日志/不进导出；上传当前安装模组的 zip 与清单或模组列表 JSON，下载的包核对清单 SHA-256 后交宿主安装器）。不连接其他主机。
+- **网络行为**：① 官方模组市场 `https://folium-compound.cielaniska.top`（`GET /catalog.json` 与同源 `/downloads/` 下的 zip），不跟随跳转，下载后核对目录声明的 SHA-256；② 用户主动配置的 WebDAV 服务器（仅 `https://`，本机回环地址允许 `http://`；不跟随跳转；仅在用户点击上传/下载时连接；使用 Basic Auth，密码保存在宿主加密 `secret` 字段并与服务地址/账号绑定，不写日志/不进导出；上传当前安装模组的 zip 与清单或模组列表 JSON，下载的包核对清单 SHA-256 后交宿主安装器）。不连接其他主机。
 - **第三方库**：无。zip 打包使用 Node 内置 `zlib` 自行实现。
 
 ## 许可证
