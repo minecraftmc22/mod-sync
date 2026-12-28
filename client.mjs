@@ -13,7 +13,7 @@
 // 安装/启用/已装列表没有公开的 folium.* 契约，这里沿用已签名模组 mod-market 的同一条路径：
 // window.electron.mods 的模组面板预加载桥。不写 userData/mods、不碰 mod-system.json、不绕过确认。
 
-export const MOD_VERSION = '1.1.0';
+export const MOD_VERSION = '1.1.1';
 export const MOD_LIST_FORMAT = 'folia-mod-list';
 export const MOD_LIST_VERSION = 1;
 export const MOD_LIST_MAX_BYTES = 256 * 1024;
