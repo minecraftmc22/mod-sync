@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
+const os = require('os');
 
 const CATALOG_ORIGIN = 'https://folium-compound.cielaniska.top';
 const CATALOG_URL = `${CATALOG_ORIGIN}/catalog.json`;
@@ -29,8 +30,14 @@ const WEBDAV_MANIFEST_FILE = 'mod-sync-manifest.json';
 const WEBDAV_SNAPSHOT_FORMAT = 'folia-mod-snapshot';
 const WEBDAV_SNAPSHOT_VERSION = 1;
 const WEBDAV_LIST_MAX_BYTES = 256 * 1024;
-const WEBDAV_MANIFEST_MAX_BYTES = 1024 * 1024;
+const WEBDAV_MANIFEST_MAX_BYTES = 6 * 1024 * 1024;
+const WEBDAV_LISTING_MAX_BYTES = 1024 * 1024;
+const WEBDAV_ICON_MAX_CHARS = 8192;
+const WEBDAV_PROPFIND_BODY = '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>';
 const WEBDAV_DIR_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/;
+const COMPUTER_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MOD_ICON_MAX_BYTES = 2 * 1024 * 1024;
+const MOD_ICON_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
 const WEBDAV_SNAPSHOT_MAX_MODS = 500;
 const ZIP_LIMITS = {
     maxArchiveBytes: 64 * 1024 * 1024,
@@ -325,6 +332,156 @@ const parseWebdavBinding = (raw) => {
     };
 };
 
+/** 把宿主的电脑名清洗成安全的 WebDAV 目录名；不合规字符替换为连字符。 */
+const sanitizeComputerName = (raw) => {
+    const source = String(raw ?? '').trim() || 'computer';
+    let base = source
+        .replace(/[^A-Za-z0-9._-]+/g, '-')
+        .replace(/^[^A-Za-z0-9]+/, '')
+        .replace(/[^A-Za-z0-9]+$/, '')
+        .replace(/[._-]{2,}/g, '-')
+        .slice(0, 64)
+        .replace(/[^A-Za-z0-9]+$/, '');
+    if (!base) base = 'computer';
+    if (base === 'mods') base = 'mods-pc';
+    if (source !== base) {
+        // 清洗后与原电脑名不同（或用了保留名）时加原文哈希后缀，避免不同电脑撞到同一个远端目录。
+        const suffix = sha256Of(Buffer.from(source, 'utf8')).slice(0, 8);
+        const head = base.slice(0, Math.max(1, 64 - 1 - suffix.length)).replace(/[^A-Za-z0-9]+$/, '') || 'computer';
+        base = `${head}-${suffix}`;
+    }
+    if (!COMPUTER_SEGMENT_PATTERN.test(base)) {
+        const suffix = sha256Of(Buffer.from(source, 'utf8')).slice(0, 8);
+        base = `computer-${suffix}`;
+    }
+    return base;
+};
+
+const localComputerName = () => sanitizeComputerName(os.hostname());
+
+const normalizeComputerSegment = (raw) => {
+    const name = typeof raw === 'string' ? raw.trim() : '';
+    return COMPUTER_SEGMENT_PATTERN.test(name) ? name : null;
+};
+
+/** 清单里可选的小图标（缩略图 data URL）；格式或长度不合规就当作没有图标。 */
+const normalizeSnapshotIcon = (value) => {
+    if (typeof value !== 'string' || value.length === 0 || value.length > WEBDAV_ICON_MAX_CHARS) return null;
+    if (!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) return null;
+    return value;
+};
+
+const decodeXmlEntities = (text) => String(text).replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos));/g, (whole, hex, dec, named) => {
+    if (hex) {
+        const code = Number.parseInt(hex, 16);
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    if (dec) {
+        const code = Number.parseInt(dec, 10);
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    const map = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+    return map[String(named).toLowerCase()] ?? whole;
+});
+
+/** 线性扫描 WebDAV PROPFIND Depth:1 的 multistatus（不做跨块正则回溯），取出直接子目录。 */
+const parseWebdavComputerFolders = (xml, listUrl) => {
+    if (typeof xml !== 'string') return null;
+    let base;
+    try {
+        base = new URL(listUrl);
+    } catch {
+        return null;
+    }
+    const basePath = base.pathname.endsWith('/') ? base.pathname : `${base.pathname}/`;
+    const names = new Set();
+    let sawMultistatus = false;
+    let inResponse = false;
+    let hrefStart = -1;
+    let hrefRaw = '';
+    let isCollection = false;
+    const acceptResponse = () => {
+        if (!hrefRaw) return;
+        const rawHref = decodeXmlEntities(hrefRaw.trim());
+        if (!rawHref) return;
+        if (!isCollection && !/\/\s*$/.test(rawHref)) return;
+        let resolved;
+        try {
+            resolved = new URL(rawHref, base.toString());
+        } catch {
+            return;
+        }
+        if (resolved.origin !== base.origin) return;
+        if (!resolved.pathname.startsWith(basePath)) return;
+        const rest = resolved.pathname.slice(basePath.length).replace(/\/+$/, '');
+        if (!rest || rest.includes('/')) return;
+        let segment;
+        try {
+            segment = decodeURIComponent(rest);
+        } catch {
+            return;
+        }
+        const name = normalizeComputerSegment(segment);
+        if (!name || name === 'mods') return;
+        names.add(name);
+    };
+    let index = 0;
+    while (index < xml.length) {
+        const lt = xml.indexOf('<', index);
+        if (lt < 0) break;
+        const gt = xml.indexOf('>', lt + 1);
+        if (gt < 0) break;
+        const raw = xml.slice(lt + 1, gt);
+        index = gt + 1;
+        if (!raw || raw.startsWith('?') || raw.startsWith('!')) continue;
+        let cursor = 0;
+        while (cursor < raw.length && /\s/.test(raw[cursor])) cursor += 1;
+        let closing = false;
+        if (raw[cursor] === '/') {
+            closing = true;
+            cursor += 1;
+        }
+        while (cursor < raw.length && /\s/.test(raw[cursor])) cursor += 1;
+        const nameStart = cursor;
+        while (cursor < raw.length && /[A-Za-z0-9_.:-]/.test(raw[cursor])) cursor += 1;
+        if (cursor === nameStart) continue;
+        const qname = raw.slice(nameStart, cursor).toLowerCase();
+        const local = qname.includes(':') ? qname.slice(qname.indexOf(':') + 1) : qname;
+        const selfClosing = /\/\s*$/.test(raw);
+        if (local === 'multistatus') {
+            sawMultistatus = true;
+            continue;
+        }
+        if (local === 'response') {
+            if (!closing) {
+                inResponse = true;
+                hrefStart = -1;
+                hrefRaw = '';
+                isCollection = false;
+            } else if (inResponse) {
+                acceptResponse();
+                inResponse = false;
+                hrefStart = -1;
+                hrefRaw = '';
+                isCollection = false;
+            }
+            continue;
+        }
+        if (local === 'href') {
+            if (!closing && !selfClosing) {
+                hrefStart = gt + 1;
+            } else if (closing && inResponse && hrefStart >= 0) {
+                hrefRaw = xml.slice(hrefStart, lt);
+                hrefStart = -1;
+            }
+            continue;
+        }
+        if (local === 'collection' && !closing && inResponse) isCollection = true;
+    }
+    if (!sawMultistatus) return null;
+    return [...names].sort((left, right) => left.localeCompare(right));
+};
+
 const normalizeSnapshotEntry = (entry) => {
     if (!isObject(entry)) return null;
     const id = String(entry.id ?? '');
@@ -337,7 +494,9 @@ const normalizeSnapshotEntry = (entry) => {
     if (!SHA256_HEX_PATTERN.test(sha256)) return null;
     const size = Number(entry.size);
     if (!Number.isInteger(size) || size < 0 || size > MAX_ARCHIVE_BYTES) return null;
-    return { id, version, enabled: entry.enabled === true, file, sha256, size };
+    if (typeof entry.enabled !== 'boolean') return null;
+    const icon = normalizeSnapshotIcon(entry.icon);
+    return { id, version, enabled: entry.enabled === true, file, sha256, size, ...(icon ? { icon } : {}) };
 };
 
 /** 整份快照清单必须全部合法：任一坏条目、重复 id 或超上限都整份拒绝。 */
@@ -645,34 +804,97 @@ function activate(api) {
         return candidates.length === 1 ? candidates[0] : dir;
     };
 
+    const modIconCache = new Map();
+
+    /** 读取模组目录里的 preview（或 assets/icon）并转为 data URL；路径必须留在模组目录内。 */
+    const readModIconDataUrl = (root, manifest) => {
+        const candidates = [];
+        if (isObject(manifest) && typeof manifest.preview === 'string' && manifest.preview.trim()) {
+            candidates.push(manifest.preview.trim());
+        }
+        candidates.push('assets/icon.png', 'assets/icon.jpg', 'assets/icon.jpeg', 'assets/icon.webp', 'icon.png', 'icon.jpg', 'icon.jpeg', 'icon.webp');
+        const rootResolved = path.resolve(root);
+        for (const relative of candidates) {
+            if (typeof relative !== 'string' || relative.length === 0 || relative.includes('\\') || path.isAbsolute(relative)) continue;
+            const parts = relative.split('/');
+            if (parts.some((part) => !part || part === '.' || part === '..')) continue;
+            const mime = MOD_ICON_MIME[path.extname(relative).toLowerCase()];
+            if (!mime) continue;
+            const full = path.resolve(rootResolved, ...parts);
+            if (!full.startsWith(rootResolved + path.sep)) continue;
+            try {
+                let valid = true;
+                let current = rootResolved;
+                let stat = null;
+                for (let index = 0; index < parts.length; index += 1) {
+                    current = path.join(current, parts[index]);
+                    stat = fs.lstatSync(current);
+                    if (stat.isSymbolicLink()) {
+                        valid = false;
+                        break;
+                    }
+                    if (index < parts.length - 1) {
+                        if (!stat.isDirectory()) {
+                            valid = false;
+                            break;
+                        }
+                    } else if (!stat.isFile() || stat.size <= 0 || stat.size > MOD_ICON_MAX_BYTES) {
+                        valid = false;
+                    }
+                }
+                if (!valid || !stat) continue;
+                const cacheKey = `${full}:${stat.size}:${stat.mtimeMs}`;
+                const cached = modIconCache.get(cacheKey);
+                if (cached) return cached;
+                const dataUrl = `data:${mime};base64,${fs.readFileSync(full).toString('base64')}`;
+                if (modIconCache.size < 256) modIconCache.set(cacheKey, dataUrl);
+                return dataUrl;
+            } catch {
+                // 试下一个候选
+            }
+        }
+        return null;
+    };
+
     /** 只读扫描 userData/mods 下的用户安装模组（不含内置 resources/mods、仓库 mods/ 开发版）。 */
-    const readInstalled = () => {
+    const readInstalled = (options = {}) => {
         ensureDirs();
+        const withIcons = Boolean(options && options.icons === true);
         let entries = [];
         try {
             entries = fs.readdirSync(userModsDir, { withFileTypes: true });
         } catch (error) {
             // 目录还不存在 = 没装过用户模组；其它读取错误不能当成空列表，否则会把已装模组重新规划成「安装」。
-            if (error && error.code === 'ENOENT') return { ok: true, mods: [] };
+            if (error && error.code === 'ENOENT') return { ok: true, mods: [], computer: localComputerName() };
             api.log.warn(`扫描已安装模组失败：${error && (error.code || error.message) ? (error.code || error.message) : String(error)}`);
             return { ok: false, error: 'installed-unavailable' };
         }
         const mods = [];
+        const seenIds = new Set();
         entries
             .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
             .forEach((entry) => {
                 const root = resolveModRoot(path.join(userModsDir, entry.name));
                 const manifest = readJson(path.join(root, 'mod.json'));
                 if (!isObject(manifest) || !MOD_ID_PATTERN.test(String(manifest.id ?? ''))) return;
-                mods.push({
-                    id: String(manifest.id),
+                const id = String(manifest.id);
+                // 同一 id 有多个目录时只保留第一个（与宿主发现顺序一致），避免列表重复、上传取错目录或重复 id 清单被拒。
+                if (seenIds.has(id)) return;
+                seenIds.add(id);
+                const mod = {
+                    id,
                     version: String(manifest.version ?? ''),
                     name: String(manifest.name ?? manifest.id),
                     folder: entry.name,
-                });
+                };
+                if (withIcons) {
+                    const icon = readModIconDataUrl(root, manifest);
+                    if (icon) mod.icon = icon;
+                }
+                mods.push(mod);
             });
         mods.sort((left, right) => left.id.localeCompare(right.id));
-        return { ok: true, mods };
+        return { ok: true, mods, computer: localComputerName() };
     };
 
     /* --------------------------------------------------------------- download */
@@ -908,23 +1130,31 @@ function activate(api) {
         }
     };
 
-    const ensureWebdavDirs = async (config, withMods = false) => {
+    const ensureWebdavDirs = async (config, options = {}) => {
+        const { computer = null, withMods = false } = options || {};
         for (let index = 0; index < config.segments.length; index += 1) {
             const url = webdavUrlFor(config, config.segments.slice(0, index + 1));
             const res = await webdavRequest(config, 'MKCOL', url, { allowStatuses: [405] });
             if (!res.ok) return res;
         }
+        if (!computer) return { ok: true };
+        const computerUrl = webdavUrlFor(config, [...config.segments, computer]);
+        const computerRes = await webdavRequest(config, 'MKCOL', computerUrl, { allowStatuses: [405] });
+        if (!computerRes.ok) return computerRes;
         if (!withMods) return { ok: true };
-        const modsUrl = webdavUrlFor(config, [...config.segments, 'mods']);
+        const modsUrl = webdavUrlFor(config, [...config.segments, computer, 'mods']);
         const modsRes = await webdavRequest(config, 'MKCOL', modsUrl, { allowStatuses: [405] });
         return modsRes.ok ? { ok: true } : modsRes;
     };
 
-    const uploadWebdavText = async (config, filename, text, contentType) => {
-        const dirs = await ensureWebdavDirs(config);
+    const uploadWebdavText = async (config, filename, text, contentType, computer = null) => {
+        const computerSegment = computer ? normalizeComputerSegment(computer) : null;
+        if (computer && !computerSegment) return { ok: false, error: 'webdav-computer-invalid' };
+        const dirs = await ensureWebdavDirs(config, { computer: computerSegment });
         if (!dirs.ok) return dirs;
         const body = Buffer.from(text, 'utf8');
-        const res = await webdavRequest(config, 'PUT', webdavUrlFor(config, config.segments, filename), {
+        const targetSegments = computerSegment ? [...config.segments, computerSegment] : config.segments;
+        const res = await webdavRequest(config, 'PUT', webdavUrlFor(config, targetSegments, filename), {
             headers: { 'content-type': contentType },
             body,
             timeoutMs: WEBDAV_TRANSFER_TIMEOUT_MS,
@@ -953,10 +1183,11 @@ function activate(api) {
             api.log.warn(`打包 ${id} v${version} 失败：${code}`);
             return { ok: false, error: code };
         }
-        const dirs = await ensureWebdavDirs(configResult.config, true);
+        const computer = localComputerName();
+        const dirs = await ensureWebdavDirs(configResult.config, { computer, withMods: true });
         if (!dirs.ok) return dirs;
         const file = `${id}-${version}.zip`;
-        const res = await webdavRequest(configResult.config, 'PUT', webdavUrlFor(configResult.config, [...configResult.config.segments, 'mods'], file), {
+        const res = await webdavRequest(configResult.config, 'PUT', webdavUrlFor(configResult.config, [...configResult.config.segments, computer, 'mods'], file), {
             headers: { 'content-type': 'application/zip' },
             body: zipBuffer,
             timeoutMs: WEBDAV_TRANSFER_TIMEOUT_MS,
@@ -964,7 +1195,7 @@ function activate(api) {
         if (!res.ok) return res;
         const sha256 = sha256Of(zipBuffer);
         api.log.info(`已上传 ${id} v${version} 到 WebDAV（${zipBuffer.length} 字节，SHA-256 已计算）`);
-        return { ok: true, id, version, file, size: zipBuffer.length, sha256 };
+        return { ok: true, id, version, file, size: zipBuffer.length, sha256, computer };
     };
 
     const downloadWebdavMod = async (request) => {
@@ -973,10 +1204,12 @@ function activate(api) {
         const id = String(request.id ?? '');
         const version = String(request.version ?? '');
         const expected = String(request.sha256 ?? '').toLowerCase();
+        const computer = normalizeComputerSegment(request.computer);
+        if (!computer) return { ok: false, error: 'webdav-computer-invalid' };
         if (!MOD_ID_PATTERN.test(id) || !VERSION_PATTERN.test(version) || !SHA256_HEX_PATTERN.test(expected)) {
             return { ok: false, error: 'webdav-bad-mod' };
         }
-        const cacheFile = path.join(ensureDirs(), 'packages', `webdav-${id}-${version}.zip`);
+        const cacheFile = path.join(ensureDirs(), 'packages', `webdav-${computer}-${id}-${version}.zip`);
         try {
             const existing = fs.readFileSync(cacheFile);
             if (existing.length <= MAX_ARCHIVE_BYTES && sha256Of(existing) === expected) {
@@ -986,7 +1219,7 @@ function activate(api) {
             // 没有缓存
         }
         const file = `${id}-${version}.zip`;
-        const res = await webdavRequest(configResult.config, 'GET', webdavUrlFor(configResult.config, [...configResult.config.segments, 'mods'], file), {
+        const res = await webdavRequest(configResult.config, 'GET', webdavUrlFor(configResult.config, [...configResult.config.segments, computer, 'mods'], file), {
             maxBytes: MAX_ARCHIVE_BYTES,
             timeoutMs: WEBDAV_TRANSFER_TIMEOUT_MS,
         });
@@ -1018,7 +1251,7 @@ function activate(api) {
     /* ------------------------------------------------------------------- rpc */
 
     api.rpc.handle('sync.catalog', (options) => fetchCatalog({ force: options && options.force === true }));
-    api.rpc.handle('sync.installed', () => readInstalled());
+    api.rpc.handle('sync.installed', (request = {}) => readInstalled({ icons: Boolean(request && request.icons === true) }));
     api.rpc.handle('sync.download', (request) => downloadPackage(request || {}));
     api.rpc.handle('sync.dropPackage', (request) => dropPackage(request || {}));
     api.rpc.handle('sync.prune', () => prunePackages());
@@ -1071,21 +1304,43 @@ function activate(api) {
             mods: request.mods,
         });
         if (!manifest) return { ok: false, error: 'webdav-invalid-manifest' };
+        const computer = localComputerName();
         const uploaded = await uploadWebdavText(
             configResult.config,
             WEBDAV_MANIFEST_FILE,
             JSON.stringify(manifest, null, 2),
             'application/json; charset=utf-8',
+            computer,
         );
         if (!uploaded.ok) return uploaded;
         api.log.info(`已上传模组快照清单到 WebDAV（${manifest.mods.length} 个模组）`);
-        return { ok: true, count: manifest.mods.length, bytes: uploaded.bytes };
+        return { ok: true, count: manifest.mods.length, bytes: uploaded.bytes, computer };
+    });
+
+    api.rpc.handle('webdav.listComputers', async (request = {}) => {
+        const configResult = requireWebdavConfig(request.config);
+        if (!configResult.ok) return configResult;
+        const listUrl = webdavUrlFor(configResult.config, configResult.config.segments);
+        const res = await webdavRequest(configResult.config, 'PROPFIND', listUrl, {
+            headers: { depth: '1', 'content-type': 'application/xml; charset=utf-8' },
+            body: Buffer.from(WEBDAV_PROPFIND_BODY, 'utf8'),
+            maxBytes: WEBDAV_LISTING_MAX_BYTES,
+            timeoutMs: WEBDAV_TIMEOUT_MS,
+            allowStatuses: [404],
+        });
+        if (!res.ok) return res;
+        if (res.status === 404) return { ok: true, computers: [], localComputer: localComputerName() };
+        const computers = parseWebdavComputerFolders(res.buffer.toString('utf8'), listUrl);
+        if (!computers) return { ok: false, error: 'webdav-invalid-listing' };
+        return { ok: true, computers, localComputer: localComputerName() };
     });
 
     api.rpc.handle('webdav.fetchManifest', async (request = {}) => {
         const configResult = requireWebdavConfig(request.config);
         if (!configResult.ok) return configResult;
-        const res = await webdavRequest(configResult.config, 'GET', webdavUrlFor(configResult.config, configResult.config.segments, WEBDAV_MANIFEST_FILE), {
+        const computer = normalizeComputerSegment(request.computer);
+        if (!computer) return { ok: false, error: 'webdav-computer-invalid' };
+        const res = await webdavRequest(configResult.config, 'GET', webdavUrlFor(configResult.config, [...configResult.config.segments, computer], WEBDAV_MANIFEST_FILE), {
             maxBytes: WEBDAV_MANIFEST_MAX_BYTES,
             timeoutMs: WEBDAV_TIMEOUT_MS,
         });
@@ -1099,7 +1354,7 @@ function activate(api) {
         }
         const manifest = normalizeSnapshot(parsed);
         if (!manifest) return { ok: false, error: 'webdav-invalid-manifest' };
-        return { ok: true, format: manifest.format, version: manifest.version, exportedAt: manifest.exportedAt, mods: manifest.mods };
+        return { ok: true, format: manifest.format, version: manifest.version, exportedAt: manifest.exportedAt, mods: manifest.mods, computer };
     });
 
     api.rpc.handle('webdav.downloadMod', async (request = {}) => downloadWebdavMod(request));
@@ -1129,6 +1384,7 @@ module.exports.__test = {
     MAX_ARCHIVE_BYTES,
     WEBDAV_LIST_FILE,
     WEBDAV_MANIFEST_FILE,
+    WEBDAV_ICON_MAX_CHARS,
     WEBDAV_SNAPSHOT_FORMAT,
     WEBDAV_SNAPSHOT_VERSION,
     WEBDAV_SECRET_KEY,
@@ -1146,6 +1402,11 @@ module.exports.__test = {
     buildWebdavAuthHeader,
     serializeWebdavBinding,
     parseWebdavBinding,
+    sanitizeComputerName,
+    localComputerName,
+    normalizeComputerSegment,
+    normalizeSnapshotIcon,
+    parseWebdavComputerFolders,
     normalizeSnapshotEntry,
     normalizeSnapshot,
     crc32,

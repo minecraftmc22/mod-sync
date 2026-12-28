@@ -13,7 +13,7 @@
 // 安装/启用/已装列表没有公开的 folium.* 契约，这里沿用已签名模组 mod-market 的同一条路径：
 // window.electron.mods 的模组面板预加载桥。不写 userData/mods、不碰 mod-system.json、不绕过确认。
 
-export const MOD_VERSION = '1.1.1';
+export const MOD_VERSION = '1.2.0';
 export const MOD_LIST_FORMAT = 'folia-mod-list';
 export const MOD_LIST_VERSION = 1;
 export const MOD_LIST_MAX_BYTES = 256 * 1024;
@@ -30,6 +30,8 @@ export const WEBDAV_BINDING_VERSION = 1;
 export const WEBDAV_DIR_DEFAULT = 'mod-sync';
 const WEBDAV_DIR_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/;
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
+export const ICON_DATA_URL_MAX_CHARS = 8192;
+export const ICON_DATA_URL_PATTERN = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 
 const JES_ADDON_SYMBOL = Symbol.for('jes.addons.v1');
 /** 本模组自己的 id：同步列表里如果包含它自己且要更新，放到整批最后。 */
@@ -52,7 +54,7 @@ const TEXT = Object.freeze({
     'export.failed': '导出失败：{error}',
     'export.fileName': 'folia-mod-list-{stamp}.json',
     'import.title': '导入模组列表',
-    'import.hint': '选择之前导出的 folia-mod-list JSON 文件。导入只会按模组 id 从官方模组市场解析并下载，不会使用文件里的任何地址或哈希；不会卸载或停用本机已有的模组。',
+    'import.hint': '选择之前导出的 folia-mod-list JSON 文件。导入只会按模组 id 从官方模组市场解析并下载，不会使用文件里的任何地址或哈希；不会卸载本机已有的模组，开启「同步后按来源启用/停用模组」时，列表里未启用的模组在本机也保持未启用。',
     'import.choose': '选择 JSON 文件…',
     'import.meta': '来自 {exportedAt} · 共 {count} 个模组',
     'import.metaUnknown': '未知导出时间',
@@ -60,6 +62,7 @@ const TEXT = Object.freeze({
     'import.running': '正在同步…',
     'import.catalogError': '读取官方模组目录失败：{error}',
     'import.installedError': '读取已安装模组列表失败：{error}',
+    'import.hostStateError': '读取模组启用状态失败：{error}',
     'import.retry': '重试',
     'import.catalogStale': '当前使用的是缓存里的官方目录，可能不是最新。',
     'import.colMod': '模组',
@@ -73,9 +76,10 @@ const TEXT = Object.freeze({
     'import.action.notFound': '官方目录无此模组（跳过）',
     'import.action.newer': '本机版本较新（跳过）',
     'import.versionNote': '列表里是 v{list}，官方当前是 v{target}',
-    'import.confirmHint': '安装/更新后按列表里的启用状态逐个请求启用——宿主会为每个模组弹一次原生确认窗，可以取消。',
+    'import.confirmHint': '安装/更新后按列表里的启用状态处理：启用的模组逐个请求启用（宿主会为每个模组弹一次原生确认窗，可以取消）；未启用的模组在本机也保持未启用。',
+    'import.confirmHintOff': '已关闭「同步后按来源启用/停用模组」：只下载安装，不主动启用或停用模组（新装或更新后的模组仍由宿主按自身规则落到未启用）。',
     'import.start': '开始同步（{count} 项）',
-    'import.nothing': '没有需要安装或更新的模组',
+    'import.nothing': '没有需要同步的模组',
     'import.finished': '同步完成：安装 {installed} · 更新 {updated} · 启用 {enabled} · 已是最新 {uptodate} · 跳过 {skipped} · 失败 {failed}',
     'import.finishedToast': '模组同步完成：安装 {installed}，更新 {updated}，失败 {failed}',
     'import.noBridge': '没有检测到宿主的模组面板接口（旧版 Folia？），无法安装或启用模组。',
@@ -84,6 +88,14 @@ const TEXT = Object.freeze({
     'mode.webdavMods': '一 · 使用 WebDAV 同步所有模组',
     'mode.json': '二 · 从 JSON 文件导入并从官方市场下载',
     'mode.webdavJson': '三 · 从 WebDAV 下载 JSON 并从官方市场下载',
+    'nav.sync': '模组同步',
+    'nav.settings': '设置',
+    'sync.tab.sync': '同步模组',
+    'sync.tab.upload': '上传模组',
+    'sync.empty': '没同步模组',
+    'sync.refresh': '刷新',
+    'sidebar.version': 'Version {version}',
+    'sidebar.by': 'By {author}',
     'toggle.on': '已开启',
     'toggle.off': '已关闭',
     'webdav.configTitle': 'WebDAV 配置',
@@ -92,7 +104,7 @@ const TEXT = Object.freeze({
     'webdav.user': '用户名（可留空）',
     'webdav.password': '密码或应用密码',
     'webdav.dir': '远程目录',
-    'webdav.dirHint': '相对上面地址的目录，默认 mod-sync；会保存 folia-mod-list.json、mod-sync-manifest.json 和 mods/<id>-<version>.zip。',
+    'webdav.dirHint': '相对上面地址的目录，默认 mod-sync；按电脑名称建子文件夹，每个电脑文件夹里保存 mod-sync-manifest.json 和 mods/<id>-<version>.zip，根目录保存 folia-mod-list.json。',
     'webdav.passwordSaved': '已保存（留空保持不变）',
     'webdav.passwordUnset': '未设置',
     'webdav.passwordSet': '已设置',
@@ -108,23 +120,33 @@ const TEXT = Object.freeze({
     'webdav.passwordCleared': '已清除保存的 WebDAV 密码',
     'webdav.secretsUnavailable': '当前 Folia 不支持加密密钥存储，无法保存 WebDAV 密码',
     'wdMods.title': '使用 WebDAV 同步所有模组',
-    'wdMods.hint': '上传：把本机用户安装的模组目录打包成 zip 并连同清单上传到 WebDAV 远程目录；下载：读取远端清单，把缺失或旧版模组下载后交给宿主安装器（启用逐个弹原生确认）。不会删除本机已有模组。',
-    'wdMods.uploadSummary': '将上传 {count} 个用户安装的模组（包含 mod-sync 自身）到 WebDAV。',
+    'wdMods.hint': '上传：在 WebDAV 新建以本机电脑名称命名的文件夹，把勾选的模组目录打包成 zip 并连同清单上传；下载：先选择一台电脑，再读取它的清单，把缺失或旧版模组下载后交给宿主安装器（启用逐个弹原生确认）。不会删除本机已有模组。',
+    'wdMods.uploadSummary': '已选择 {selected} / {total} 个用户安装的模组（包含 mod-sync 自身）。',
     'wdMods.uploadEmpty': '没有可上传的用户安装模组。',
-    'wdMods.uploadButton': '上传全部模组（{count} 个）',
+    'wdMods.uploadButton': '上传选中的模组（{count} 个）',
+    'wdMods.uploadSelectAll': '全选',
+    'wdMods.uploadFolder': '上传位置：WebDAV / {computer}/',
+    'wdMods.computerPending': '本机电脑文件夹',
     'wdMods.uploading': '正在上传 {index}/{total}：{id}…',
-    'wdMods.uploadDone': '已上传 {count} 个模组及清单到 WebDAV',
+    'wdMods.uploadDone': '已上传 {count} 个模组及清单到 WebDAV（{computer}/）',
     'wdMods.uploadFailed': '上传到 WebDAV 失败：{error}',
     'wdMods.uploadFailedId': '上传到 WebDAV 失败（{id}）：{error}',
-    'wdMods.uploadDoneSkipped': '已上传 {count} 个模组及清单到 WebDAV；跳过 {skipped} 个：{ids}',
+    'wdMods.uploadFailedIdSkipped': '上传到 WebDAV 失败（{id}）：{error}；已跳过 {skipped} 个：{ids}',
+    'wdMods.uploadDoneSkipped': '已上传 {count} 个模组及清单到 WebDAV（{computer}/）；跳过 {skipped} 个：{ids}',
     'wdMods.uploadAllSkipped': '没有上传任何模组（清单未更新）；跳过 {skipped} 个：{ids}',
-    'wdMods.fetchButton': '从 WebDAV 获取模组',
-    'wdMods.fetching': '正在读取 WebDAV 模组清单…',
+    'wdMods.fetchButton': '读取电脑列表',
+    'wdMods.listingComputers': '正在读取 WebDAV 电脑列表…',
+    'wdMods.computersFound': 'WebDAV 上找到 {count} 台电脑',
+    'wdMods.computersTitle': '选择要同步的电脑：',
+    'wdMods.localMark': '（本机）',
+    'wdMods.noComputers': '这台 WebDAV 上还没有电脑上传过模组。',
+    'wdMods.chooseComputer': '请选择要同步的电脑。',
+    'wdMods.fetchingManifest': '正在读取 {computer} 的模组清单…',
     'wdMods.fetchFailed': '读取 WebDAV 模组清单失败：{error}',
-    'wdMods.fetched': '远端清单：{count} 个模组（导出于 {exportedAt}）',
+    'wdMods.fetched': '电脑 {computer}：{count} 个模组（导出于 {exportedAt}）',
     'wdMods.remoteMetaUnknown': '未知导出时间',
-    'wdMods.startButton': '从 WebDAV 下载并安装（{count} 项）',
-    'wdMods.nothing': '没有需要安装或更新的模组',
+    'wdMods.startButton': '从 WebDAV 同步（{count} 项）',
+    'wdMods.nothing': '没有需要同步的模组',
     'wdMods.finished': 'WebDAV 同步完成：安装 {installed} · 更新 {updated} · 启用 {enabled} · 已是最新 {uptodate} · 跳过 {skipped} · 失败 {failed}',
     'wdMods.finishedToast': 'WebDAV 同步完成：安装 {installed}，更新 {updated}，失败 {failed}',
     'wdMods.running': '正在从 WebDAV 同步…',
@@ -136,6 +158,7 @@ const TEXT = Object.freeze({
     'wdJson.title': '从 WebDAV 下载 JSON',
     'wdJson.hint': '从 WebDAV 远程目录读取 folia-mod-list.json（按列表里的 id 从官方市场下载）；也可以把当前列表上传到 WebDAV。',
     'wdJson.uploadButton': '上传当前列表 JSON 到 WebDAV',
+    'wdJson.uploadTitle': '上传列表 JSON 到 WebDAV',
     'wdJson.uploading': '正在上传列表到 WebDAV…',
     'wdJson.uploadDone': '已上传 {count} 个模组的列表到 WebDAV',
     'wdJson.uploadFailed': '上传列表失败：{error}',
@@ -146,6 +169,7 @@ const TEXT = Object.freeze({
     'status.downloading': '下载中…',
     'status.installing': '安装中…',
     'status.enabling': '等待确认启用…',
+    'status.disabling': '正在停用…',
     'status.doneEnabled': '已安装并启用',
     'status.doneDisabled': '已安装（保持禁用）',
     'status.doneUpdatedEnabled': '已更新并启用',
@@ -153,13 +177,25 @@ const TEXT = Object.freeze({
     'status.doneDeclined': '已安装，未启用（取消确认）',
     'status.uptodateEnabled': '已是最新（已启用）',
     'status.uptodate': '已是最新',
+    'status.uptodateDisabled': '已是最新（未启用）',
+    'status.uptodateDisabledNow': '已是最新，已停用（与来源一致）',
     'status.uptodateDeclined': '已是最新，未启用（取消确认）',
     'status.notFound': '跳过（官方目录无此模组）',
+    'status.notFoundEnabled': '跳过（官方目录无此模组）；已启用（与来源一致）',
+    'status.notFoundDisabledNow': '跳过（官方目录无此模组）；已停用（与来源一致）',
+    'status.notFoundDeclined': '跳过（官方目录无此模组），未启用（取消确认）',
     'status.newer': '跳过（本机版本较新）',
+    'status.newerEnabled': '跳过（本机版本较新）；已启用（与来源一致）',
+    'status.newerDisabledNow': '跳过（本机版本较新）；已停用（与来源一致）',
+    'status.newerDeclined': '跳过（本机版本较新），未启用（取消确认）',
     'status.failed': '失败：{error}',
     'status.enableFailed': '已安装，启用失败：{error}',
-    'settings.autoEnable': '导入后按列表启用模组',
-    'settings.autoEnableHint': '开启时，列表里 enabled=true 的模组在安装/更新后会调用宿主启用（每个都会弹原生确认窗，可取消）。关闭则只下载安装。',
+    'status.disableFailed': '停用失败：{error}',
+    'settings.autoEnable': '同步后按来源启用/停用模组',
+    'settings.autoEnableHint': '开启时，来源启用的模组安装/更新后请求宿主启用（每个都会弹原生确认窗，可取消），来源未启用的模组在本机也保持未启用。关闭则只下载安装，不主动启用或停用模组（新装/更新后的模组仍由宿主按自身规则落到未启用）。',
+    'common.enabled': '已启用',
+    'common.disabled': '未启用',
+    'common.unknown': '未知',
     'command.open': '打开模组同步',
     'command.openDesc': '打开模组同步页：选择 WebDAV 同步所有模组、JSON 文件按官方市场下载，或从 WebDAV 读取 JSON 后按官方市场下载。',
     'command.export': '导出模组列表 JSON',
@@ -208,9 +244,12 @@ const TEXT = Object.freeze({
     'error.enable-declined': '已取消启用确认',
     'error.storage-paths-unavailable': '读不到模组缓存目录',
     'error.installed-unavailable': '读不到已安装模组列表',
+    'error.host-mods-unavailable': '读不到本机模组的启用状态（模组面板接口不可用）',
     'error.webdav-url-invalid': 'WebDAV 地址不合法（需以 https:// 开头，不能带用户名/密码/查询参数）',
     'error.webdav-url-insecure': 'WebDAV 地址必须使用 HTTPS（仅本机回环地址允许 HTTP）',
     'error.webdav-dir-invalid': 'WebDAV 远程目录不合法（只允许字母、数字、点、下划线、连字符）',
+    'error.webdav-computer-invalid': 'WebDAV 电脑文件夹名称不合法',
+    'error.webdav-invalid-listing': 'WebDAV 返回的电脑列表无法解析',
     'error.webdav-auth-failed': 'WebDAV 认证失败（检查用户名或密码）',
     'error.webdav-http': 'WebDAV 请求失败（HTTP {value}）',
     'error.webdav-not-found': 'WebDAV 上找不到文件（可能还没上传过）',
@@ -232,6 +271,7 @@ const TEXT = Object.freeze({
     'error.webdav-password-unbound': 'WebDAV 密码尚未绑定到当前地址和账号，请重新输入密码或确认使用已保存密码',
     'error.webdav-password-missing': '没有已保存的 WebDAV 密码，请先输入密码并保存',
     'error.webdav-binding-write-failed': '无法保存 WebDAV 密码绑定信息，请重试',
+    'error.sync-cancelled': '同步已取消（页面已关闭）',
     'error.unknown': '未知错误：{value}',
   },
   en: {
@@ -248,7 +288,7 @@ const TEXT = Object.freeze({
     'export.failed': 'Export failed: {error}',
     'export.fileName': 'folia-mod-list-{stamp}.json',
     'import.title': 'Import mod list',
-    'import.hint': 'Pick a previously exported folia-mod-list JSON file. Imports only resolve and download by mod id from the official market; no address or hash from the file is used. Existing mods are never uninstalled or disabled.',
+    'import.hint': 'Pick a previously exported folia-mod-list JSON file. Imports only resolve and download by mod id from the official market; no address or hash from the file is used. Existing mods are never uninstalled; with “Apply source enabled/disabled state after sync” on, mods disabled in the list stay disabled on this device too.',
     'import.choose': 'Choose JSON file…',
     'import.meta': 'Exported at {exportedAt} · {count} mods',
     'import.metaUnknown': 'unknown export time',
@@ -256,6 +296,7 @@ const TEXT = Object.freeze({
     'import.running': 'Syncing…',
     'import.catalogError': 'Could not read the official mod catalog: {error}',
     'import.installedError': 'Could not read the installed mod list: {error}',
+    'import.hostStateError': 'Could not read mod enabled states: {error}',
     'import.retry': 'Retry',
     'import.catalogStale': 'Using a cached copy of the official catalog; it may be out of date.',
     'import.colMod': 'Mod',
@@ -269,9 +310,10 @@ const TEXT = Object.freeze({
     'import.action.notFound': 'Not in official catalog (skip)',
     'import.action.newer': 'Local version is newer (skip)',
     'import.versionNote': 'list has v{list}, official has v{target}',
-    'import.confirmHint': 'After install/update, mods enabled in the list are enabled one by one — the host shows a native confirmation dialog for each; you can cancel.',
+    'import.confirmHint': 'After install/update, enabled states from the list are applied: enabled mods are enabled one by one (the host shows a native confirmation dialog for each; you can cancel), and disabled mods stay disabled on this device too.',
+    'import.confirmHintOff': '“Apply source enabled/disabled state after sync” is off: only download and install; mods are not automatically enabled or disabled (newly installed or updated mods still land disabled under the host’s own rules).',
     'import.start': 'Start sync ({count})',
-    'import.nothing': 'Nothing to install or update',
+    'import.nothing': 'Nothing to sync',
     'import.finished': 'Done: {installed} installed · {updated} updated · {enabled} enabled · {uptodate} up to date · {skipped} skipped · {failed} failed',
     'import.finishedToast': 'Mod sync finished: {installed} installed, {updated} updated, {failed} failed',
     'import.noBridge': 'The host mod-panel bridge is unavailable (older Folia?), so mods cannot be installed or enabled.',
@@ -280,6 +322,14 @@ const TEXT = Object.freeze({
     'mode.webdavMods': '1 · Sync all mods with WebDAV',
     'mode.json': '2 · Import a JSON file and download from the official market',
     'mode.webdavJson': '3 · Download JSON from WebDAV and download from the official market',
+    'nav.sync': 'Mod Sync',
+    'nav.settings': 'Settings',
+    'sync.tab.sync': 'Sync mods',
+    'sync.tab.upload': 'Upload mods',
+    'sync.empty': 'No synced mods',
+    'sync.refresh': 'Refresh',
+    'sidebar.version': 'Version {version}',
+    'sidebar.by': 'By {author}',
     'toggle.on': 'On',
     'toggle.off': 'Off',
     'webdav.configTitle': 'WebDAV settings',
@@ -288,7 +338,7 @@ const TEXT = Object.freeze({
     'webdav.user': 'Username (optional)',
     'webdav.password': 'Password or app password',
     'webdav.dir': 'Remote directory',
-    'webdav.dirHint': 'A folder relative to the URL above, default mod-sync; stores folia-mod-list.json, mod-sync-manifest.json and mods/<id>-<version>.zip.',
+    'webdav.dirHint': 'A folder relative to the URL above, default mod-sync; creates one folder per computer, each storing mod-sync-manifest.json and mods/<id>-<version>.zip, while folia-mod-list.json stays in the root.',
     'webdav.passwordSaved': 'Saved (leave blank to keep)',
     'webdav.passwordUnset': 'Not set',
     'webdav.passwordSet': 'Set',
@@ -304,23 +354,33 @@ const TEXT = Object.freeze({
     'webdav.passwordCleared': 'Saved WebDAV password cleared',
     'webdav.secretsUnavailable': 'This Folia does not support the encrypted secret store, so the WebDAV password cannot be saved',
     'wdMods.title': 'Sync all mods with WebDAV',
-    'wdMods.hint': 'Upload packs your installed mod folders into zip files and uploads them with a manifest to the WebDAV remote directory; download reads the remote manifest and installs missing or older mods through the host installer (each enable shows the native confirmation). Existing local mods are never removed.',
-    'wdMods.uploadSummary': 'Will upload {count} user-installed mods (including mod-sync itself) to WebDAV.',
+    'wdMods.hint': 'Upload creates a folder named after this computer on WebDAV and packs the selected mod folders with a manifest into it; download lets you pick a computer, reads its manifest, and installs missing or older mods through the host installer (each enable shows the native confirmation). Existing local mods are never removed.',
+    'wdMods.uploadSummary': 'Selected {selected} of {total} user-installed mods (including mod-sync itself).',
     'wdMods.uploadEmpty': 'No user-installed mods to upload.',
-    'wdMods.uploadButton': 'Upload all mods ({count})',
+    'wdMods.uploadButton': 'Upload selected mods ({count})',
+    'wdMods.uploadSelectAll': 'Select all',
+    'wdMods.uploadFolder': 'Upload target: WebDAV / {computer}/',
+    'wdMods.computerPending': 'this computer folder',
     'wdMods.uploading': 'Uploading {index}/{total}: {id}…',
-    'wdMods.uploadDone': 'Uploaded {count} mods and the manifest to WebDAV',
+    'wdMods.uploadDone': 'Uploaded {count} mods and the manifest to WebDAV ({computer}/)',
     'wdMods.uploadFailed': 'WebDAV upload failed: {error}',
     'wdMods.uploadFailedId': 'WebDAV upload failed ({id}): {error}',
-    'wdMods.uploadDoneSkipped': 'Uploaded {count} mods and the manifest to WebDAV; skipped {skipped}: {ids}',
+    'wdMods.uploadFailedIdSkipped': 'WebDAV upload failed ({id}): {error}; skipped {skipped}: {ids}',
+    'wdMods.uploadDoneSkipped': 'Uploaded {count} mods and the manifest to WebDAV ({computer}/); skipped {skipped}: {ids}',
     'wdMods.uploadAllSkipped': 'No mods were uploaded (manifest unchanged); skipped {skipped}: {ids}',
-    'wdMods.fetchButton': 'Fetch mods from WebDAV',
-    'wdMods.fetching': 'Reading the WebDAV manifest…',
+    'wdMods.fetchButton': 'List computers',
+    'wdMods.listingComputers': 'Reading the computer list from WebDAV…',
+    'wdMods.computersFound': 'Found {count} computers on WebDAV',
+    'wdMods.computersTitle': 'Choose a computer to sync from:',
+    'wdMods.localMark': ' (this computer)',
+    'wdMods.noComputers': 'No computer has uploaded mods to this WebDAV yet.',
+    'wdMods.chooseComputer': 'Choose a computer to sync from.',
+    'wdMods.fetchingManifest': 'Reading the mod list from {computer}…',
     'wdMods.fetchFailed': 'Reading the WebDAV manifest failed: {error}',
-    'wdMods.fetched': 'Remote manifest: {count} mods (exported at {exportedAt})',
+    'wdMods.fetched': 'Computer {computer}: {count} mods (exported at {exportedAt})',
     'wdMods.remoteMetaUnknown': 'unknown export time',
-    'wdMods.startButton': 'Download and install from WebDAV ({count})',
-    'wdMods.nothing': 'Nothing to install or update',
+    'wdMods.startButton': 'Sync from WebDAV ({count})',
+    'wdMods.nothing': 'Nothing to sync',
     'wdMods.finished': 'WebDAV sync done: {installed} installed · {updated} updated · {enabled} enabled · {uptodate} up to date · {skipped} skipped · {failed} failed',
     'wdMods.finishedToast': 'WebDAV sync done: {installed} installed, {updated} updated, {failed} failed',
     'wdMods.running': 'Syncing from WebDAV…',
@@ -332,6 +392,7 @@ const TEXT = Object.freeze({
     'wdJson.title': 'Download JSON from WebDAV',
     'wdJson.hint': 'Read folia-mod-list.json from the WebDAV remote directory (downloads by mod id from the official market); you can also upload the current list to WebDAV.',
     'wdJson.uploadButton': 'Upload current list JSON to WebDAV',
+    'wdJson.uploadTitle': 'Upload list JSON to WebDAV',
     'wdJson.uploading': 'Uploading the list to WebDAV…',
     'wdJson.uploadDone': 'Uploaded a list of {count} mods to WebDAV',
     'wdJson.uploadFailed': 'Uploading the list failed: {error}',
@@ -342,6 +403,7 @@ const TEXT = Object.freeze({
     'status.downloading': 'Downloading…',
     'status.installing': 'Installing…',
     'status.enabling': 'Waiting for enable confirmation…',
+    'status.disabling': 'Disabling…',
     'status.doneEnabled': 'Installed and enabled',
     'status.doneDisabled': 'Installed (left disabled)',
     'status.doneUpdatedEnabled': 'Updated and enabled',
@@ -349,13 +411,25 @@ const TEXT = Object.freeze({
     'status.doneDeclined': 'Installed, not enabled (confirmation cancelled)',
     'status.uptodateEnabled': 'Up to date (enabled)',
     'status.uptodate': 'Up to date',
+    'status.uptodateDisabled': 'Up to date (disabled)',
+    'status.uptodateDisabledNow': 'Up to date, disabled to match the source',
     'status.uptodateDeclined': 'Up to date, not enabled (confirmation cancelled)',
     'status.notFound': 'Skipped (not in official catalog)',
+    'status.notFoundEnabled': 'Skipped (not in official catalog); enabled to match the source',
+    'status.notFoundDisabledNow': 'Skipped (not in official catalog); disabled to match the source',
+    'status.notFoundDeclined': 'Skipped (not in official catalog), not enabled (confirmation cancelled)',
     'status.newer': 'Skipped (local version is newer)',
+    'status.newerEnabled': 'Skipped (local version is newer); enabled to match the source',
+    'status.newerDisabledNow': 'Skipped (local version is newer); disabled to match the source',
+    'status.newerDeclined': 'Skipped (local version is newer), not enabled (confirmation cancelled)',
     'status.failed': 'Failed: {error}',
     'status.enableFailed': 'Installed, enabling failed: {error}',
-    'settings.autoEnable': 'Enable mods after import',
-    'settings.autoEnableHint': 'When on, mods with enabled=true in the list are enabled via the host after install/update (each shows a native confirmation dialog you can cancel). Off: only download and install.',
+    'status.disableFailed': 'Disabling failed: {error}',
+    'settings.autoEnable': 'Apply source enabled/disabled state after sync',
+    'settings.autoEnableHint': 'When on, mods enabled in the source are enabled via the host after install/update (each shows a native confirmation dialog you can cancel), and disabled mods stay disabled on this device too. Off: only download and install; mods are not automatically enabled or disabled (newly installed or updated mods still land disabled under the host’s own rules).',
+    'common.enabled': 'Enabled',
+    'common.disabled': 'Disabled',
+    'common.unknown': 'Unknown',
     'command.open': 'Open Mod Sync',
     'command.openDesc': 'Open the Mod Sync page to sync all mods over WebDAV, import a JSON file and download from the official market, or read JSON from WebDAV and download from the official market.',
     'command.export': 'Export mod list JSON',
@@ -404,9 +478,12 @@ const TEXT = Object.freeze({
     'error.enable-declined': 'Enable confirmation cancelled',
     'error.storage-paths-unavailable': 'Mod cache directory is unavailable',
     'error.installed-unavailable': 'Installed mod list is unavailable',
+    'error.host-mods-unavailable': 'Cannot read local mod enabled states (the mod panel API is unavailable)',
     'error.webdav-url-invalid': 'Invalid WebDAV URL (must start with https:// and have no credentials or query)',
     'error.webdav-url-insecure': 'WebDAV URL must use HTTPS (HTTP is allowed only for loopback hosts)',
     'error.webdav-dir-invalid': 'Invalid WebDAV remote directory (letters, digits, dot, underscore and hyphen only)',
+    'error.webdav-computer-invalid': 'Invalid WebDAV computer folder name',
+    'error.webdav-invalid-listing': 'Could not parse the computer list returned by WebDAV',
     'error.webdav-auth-failed': 'WebDAV authentication failed (check username or password)',
     'error.webdav-http': 'WebDAV request failed (HTTP {value})',
     'error.webdav-not-found': 'File not found on WebDAV (maybe it has not been uploaded yet)',
@@ -428,6 +505,7 @@ const TEXT = Object.freeze({
     'error.webdav-password-unbound': 'The saved WebDAV password is not bound to the current address and account; re-enter it or confirm using the saved password',
     'error.webdav-password-missing': 'No saved WebDAV password; enter and save one first',
     'error.webdav-binding-write-failed': 'Could not save the WebDAV password binding; try again',
+    'error.sync-cancelled': 'Sync cancelled (page closed)',
     'error.unknown': 'Unknown error: {value}',
   },
 });
@@ -473,6 +551,54 @@ export const describeError = (code, t) => {
 // ---------------------------------------------------------------- 纯函数（JSON 格式 / 导入计划）
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * 把模组预览图缩成 48px 小图标（JPEG/PNG data URL）；没有浏览器画布或失败时，只在原图很小时保留。
+ * 清单里只存小缩略图，避免把整张预览图塞进 WebDAV 清单。
+ */
+export const createIconThumbnail = async (dataUrl, size = 48) => {
+  if (typeof dataUrl !== 'string' || !ICON_DATA_URL_PATTERN.test(dataUrl)) return '';
+  const fallback = dataUrl.length <= ICON_DATA_URL_MAX_CHARS ? dataUrl : '';
+  if (typeof globalThis.Image !== 'function') return fallback;
+  try {
+    const image = await new Promise((resolve, reject) => {
+      const node = new globalThis.Image();
+      node.onload = () => resolve(node);
+      node.onerror = () => reject(new Error('icon-load-failed'));
+      node.src = dataUrl;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const context = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!context || typeof context.drawImage !== 'function') return fallback;
+    const width = Number(image.naturalWidth || image.width) || size;
+    const height = Number(image.naturalHeight || image.height) || size;
+    const side = Math.max(1, Math.min(width, height));
+    const sx = Math.max(0, (width - side) / 2);
+    const sy = Math.max(0, (height - side) / 2);
+    context.fillStyle = '#111827';
+    context.fillRect(0, 0, size, size);
+    context.drawImage(image, sx, sy, side, side, 0, 0, size, size);
+    const candidates = [];
+    try {
+      candidates.push(String(canvas.toDataURL('image/jpeg', 0.72) || ''));
+    } catch {
+      // 继续试 PNG
+    }
+    try {
+      candidates.push(String(canvas.toDataURL('image/png') || ''));
+    } catch {
+      // 没有可用输出
+    }
+    for (const candidate of candidates) {
+      if (ICON_DATA_URL_PATTERN.test(candidate) && candidate.length <= ICON_DATA_URL_MAX_CHARS) return candidate;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+};
 
 /** 文本的 UTF-8 字节数（限制按字节算，避免中文等字符超限）；无 TextEncoder 时退回字符数。 */
 const byteLengthOf = (text) => (typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : text.length);
@@ -595,12 +721,13 @@ export const parseModList = (text) => {
     if (item.version !== undefined && item.version !== null && typeof item.version !== 'string') {
       return { ok: false, error: 'modlist-bad-entry' };
     }
+    if (typeof item.enabled !== 'boolean') return { ok: false, error: 'modlist-bad-entry' };
     if (seen.has(id)) continue;
     seen.add(id);
     mods.push({
       id,
       version: String(item.version ?? '').slice(0, 32),
-      enabled: item.enabled === true,
+      enabled: item.enabled,
     });
   }
   return {
@@ -656,12 +783,15 @@ export const planImport = ({ entries, catalog = [], installed = [], hostMods = [
       targetVersion: null,
       installedVersion: installedEntry ? String(installedEntry.version ?? '') : null,
       currentlyEnabled: Boolean(hostEntry && hostEntry.enabled === true),
+      icon: installedEntry && typeof installedEntry.icon === 'string' ? installedEntry.icon : '',
+      localIcon: installedEntry && typeof installedEntry.icon === 'string' ? installedEntry.icon : '',
       action: 'not-found',
     };
     const entry = catalogById.get(item.id);
     if (!entry) return planItem;
     planItem.name = entry.name || item.id;
     planItem.targetVersion = String(entry.version ?? '');
+    if (entry.preview && typeof entry.preview.url === 'string' && entry.preview.url) planItem.icon = entry.preview.url;
     if (!planItem.installedVersion) {
       planItem.action = 'install';
     } else if (planItem.installedVersion === planItem.targetVersion) {
@@ -705,6 +835,8 @@ export const planWebdavSnapshot = ({ manifestMods = [], installed = [], hostMods
       targetVersion: version,
       installedVersion,
       currentlyEnabled: Boolean(hostEntry && hostEntry.enabled === true),
+      icon: typeof entry.icon === 'string' && entry.icon ? entry.icon : (installedEntry && typeof installedEntry.icon === 'string' ? installedEntry.icon : ''),
+      localIcon: installedEntry && typeof installedEntry.icon === 'string' ? installedEntry.icon : '',
       action: 'install',
     };
     if (!installedVersion) {
@@ -726,13 +858,14 @@ export const planWebdavSnapshot = ({ manifestMods = [], installed = [], hostMods
  * 返回 { results, summary }（summary 用于收尾汇总与 toast）。
  * downloadItem 可选：传了就用它取包（WebDAV 快照），否则按官方 catalog 调 sync.download。
  */
-export const executeImportPlan = async ({ plan, catalogMods = [], rpc, bridge, autoEnable = true, t, onUpdate = () => {}, downloadItem = null }) => {
+export const executeImportPlan = async ({ plan, catalogMods = [], rpc, bridge, autoEnable = true, t, onUpdate = () => {}, downloadItem = null, shouldStop = null }) => {
   const catalogById = new Map();
   (catalogMods || []).forEach((entry) => {
     if (isObject(entry) && typeof entry.id === 'string') catalogById.set(entry.id, entry);
   });
   const summary = { installed: 0, updated: 0, enabled: 0, uptodate: 0, skipped: 0, failed: 0 };
   const results = [];
+  const stopped = () => typeof shouldStop === 'function' && shouldStop();
   const report = (item, patch) => {
     try {
       onUpdate(item, patch);
@@ -761,30 +894,100 @@ export const executeImportPlan = async ({ plan, catalogMods = [], rpc, bridge, a
     return 'failed';
   };
 
+  const tryDisable = async (item) => {
+    if (!bridgeEnable) {
+      report(item, { statusKey: 'status.disableFailed', params: { error: describeError('no-bridge', t) }, tone: 'err' });
+      return 'failed';
+    }
+    report(item, { statusKey: 'status.disabling', tone: 'info' });
+    let answer;
+    try {
+      answer = await bridgeEnable(item.id, false);
+    } catch (error) {
+      answer = { ok: false, error: String(error?.message || error) };
+    }
+    if (answer && answer.ok === true) return 'disabled';
+    report(item, { statusKey: 'status.disableFailed', params: { error: describeError(answer && answer.error, t) }, tone: 'err' });
+    return 'failed';
+  };
+
+  const syncSkippedState = async (item, prefix) => {
+    const baseKey = `status.${prefix}`;
+    if (!autoEnable || !item.installedVersion || item.enabled === item.currentlyEnabled) {
+      report(item, { statusKey: baseKey, tone: 'muted' });
+      results.push({ id: item.id, action: item.action, outcome: 'skipped' });
+      return;
+    }
+    if (item.enabled) {
+      const outcome = await tryEnable(item);
+      if (outcome === 'enabled') {
+        summary.enabled += 1;
+        report(item, { statusKey: `status.${prefix}Enabled`, tone: 'ok' });
+        results.push({ id: item.id, action: item.action, outcome: 'enabled' });
+      } else if (outcome === 'declined') {
+        report(item, { statusKey: `status.${prefix}Declined`, tone: 'warn' });
+        results.push({ id: item.id, action: item.action, outcome: 'declined' });
+      } else {
+        summary.failed += 1;
+        results.push({ id: item.id, action: item.action, outcome: 'failed' });
+      }
+      return;
+    }
+    const outcome = await tryDisable(item);
+    if (outcome === 'disabled') {
+      report(item, { statusKey: `status.${prefix}DisabledNow`, tone: 'ok' });
+      results.push({ id: item.id, action: item.action, outcome: 'disabled' });
+    } else {
+      summary.failed += 1;
+      results.push({ id: item.id, action: item.action, outcome: 'failed' });
+    }
+  };
+
   // 更新 mod-sync 自己会让宿主重载本客户端；把它挪到最后，免得同一批里后面的项走已停用的旧客户端。
   const orderedPlan = [...(plan || [])];
-  const selfIndex = orderedPlan.findIndex((item) => item.id === SELF_MOD_ID && (item.action === 'install' || item.action === 'update'));
+  const touchesBridge = (item) => item.action === 'install' || item.action === 'update'
+    || (Boolean(item.installedVersion) && autoEnable && (item.action === 'uptodate' || item.action === 'newer' || item.action === 'not-found')
+      && ((item.enabled && !item.currentlyEnabled) || (!item.enabled && item.currentlyEnabled)));
+  const selfIndex = orderedPlan.findIndex((item) => item.id === SELF_MOD_ID && touchesBridge(item));
   if (selfIndex >= 0 && selfIndex < orderedPlan.length - 1) {
     const [selfItem] = orderedPlan.splice(selfIndex, 1);
     orderedPlan.push(selfItem);
   }
 
   for (const item of orderedPlan) {
+    if (stopped()) break;
     if (item.action === 'not-found') {
+      if (stopped()) break;
       summary.skipped += 1;
-      report(item, { statusKey: 'status.notFound', tone: 'muted' });
-      results.push({ id: item.id, action: item.action, outcome: 'skipped' });
+      await syncSkippedState(item, 'notFound');
       continue;
     }
     if (item.action === 'newer') {
+      if (stopped()) break;
       summary.skipped += 1;
-      report(item, { statusKey: 'status.newer', tone: 'muted' });
-      results.push({ id: item.id, action: item.action, outcome: 'skipped' });
+      await syncSkippedState(item, 'newer');
       continue;
     }
     if (item.action === 'uptodate') {
+      if (stopped()) break;
       summary.uptodate += 1;
-      if (item.enabled && autoEnable && !item.currentlyEnabled) {
+      if (!item.enabled) {
+        if (autoEnable && item.currentlyEnabled) {
+          const outcome = await tryDisable(item);
+          if (outcome === 'disabled') {
+            report(item, { statusKey: 'status.uptodateDisabledNow', tone: 'ok' });
+            results.push({ id: item.id, action: item.action, outcome: 'disabled' });
+          } else {
+            summary.failed += 1;
+            results.push({ id: item.id, action: item.action, outcome: 'failed' });
+          }
+        } else {
+          report(item, { statusKey: item.currentlyEnabled ? 'status.uptodateEnabled' : 'status.uptodateDisabled', tone: 'muted' });
+          results.push({ id: item.id, action: item.action, outcome: 'uptodate' });
+        }
+        continue;
+      }
+      if (autoEnable && !item.currentlyEnabled) {
         const outcome = await tryEnable(item);
         if (outcome === 'enabled') {
           summary.enabled += 1;
@@ -832,6 +1035,7 @@ export const executeImportPlan = async ({ plan, catalogMods = [], rpc, bridge, a
       results.push({ id: item.id, action: item.action, outcome: 'failed' });
       continue;
     }
+    if (stopped()) break;
 
     if (!bridgeInstall) {
       summary.failed += 1;
@@ -859,6 +1063,7 @@ export const executeImportPlan = async ({ plan, catalogMods = [], rpc, bridge, a
     }
     if (item.action === 'install') summary.installed += 1;
     else summary.updated += 1;
+    if (stopped()) break;
 
     if (item.enabled && autoEnable) {
       const outcome = await tryEnable(item);
@@ -874,6 +1079,14 @@ export const executeImportPlan = async ({ plan, catalogMods = [], rpc, bridge, a
         results.push({ id: item.id, action: item.action, outcome: 'failed' });
       }
     } else {
+      if (!item.enabled && autoEnable && item.currentlyEnabled) {
+        const outcome = await tryDisable(item);
+        if (outcome === 'failed') {
+          summary.failed += 1;
+          results.push({ id: item.id, action: item.action, outcome: 'failed' });
+          continue;
+        }
+      }
       report(item, { statusKey: item.action === 'install' ? 'status.doneDisabled' : 'status.doneUpdatedDisabled', tone: 'ok' });
       results.push({ id: item.id, action: item.action, outcome: 'disabled' });
     }
@@ -882,7 +1095,7 @@ export const executeImportPlan = async ({ plan, catalogMods = [], rpc, bridge, a
 };
 
 /** 用 WebDAV 快照里的 zip 执行同一套安装/启用流程（下载步骤换成 webdav.downloadMod）。 */
-export const executeWebdavPlan = async ({ plan, manifestMods = [], config, rpc, bridge, autoEnable = true, t, onUpdate = () => {} }) => {
+export const executeWebdavPlan = async ({ plan, manifestMods = [], config, computer = '', rpc, bridge, autoEnable = true, t, onUpdate = () => {}, shouldStop = null }) => {
   const byId = new Map();
   (manifestMods || []).forEach((entry) => {
     if (isObject(entry) && typeof entry.id === 'string') byId.set(entry.id, entry);
@@ -895,10 +1108,11 @@ export const executeWebdavPlan = async ({ plan, manifestMods = [], config, rpc, 
     autoEnable,
     t,
     onUpdate,
+    shouldStop,
     downloadItem: async (item) => {
       const entry = byId.get(item.id);
       if (!entry || typeof entry.sha256 !== 'string') return { ok: false, error: 'webdav-invalid-manifest' };
-      return rpc('webdav.downloadMod', { config, id: item.id, version: String(entry.version ?? ''), sha256: entry.sha256 });
+      return rpc('webdav.downloadMod', { config, computer, id: item.id, version: String(entry.version ?? ''), sha256: entry.sha256 });
     },
   });
 };
@@ -912,12 +1126,15 @@ const UPLOAD_SKIPPABLE_ERRORS = new Set([
   'webdav-bad-mod',
 ]);
 
-export const uploadWebdavSnapshot = async ({ entries, config, rpc, onProgress = () => {} }) => {
+export const uploadWebdavSnapshot = async ({ entries, config, rpc, onProgress = () => {}, shouldStop = null }) => {
   const list = Array.isArray(entries) ? entries : [];
+  const stopped = () => typeof shouldStop === 'function' && shouldStop();
   if (list.length === 0) return { ok: false, error: 'webdav-list-invalid', uploaded: [], skipped: [] };
   const uploaded = [];
   const skipped = [];
+  let computer = '';
   for (let index = 0; index < list.length; index += 1) {
+    if (stopped()) return { ok: false, error: 'sync-cancelled', uploaded, skipped };
     const entry = list[index];
     try {
       onProgress({ id: entry.id, index: index + 1, total: list.length });
@@ -930,6 +1147,7 @@ export const uploadWebdavSnapshot = async ({ entries, config, rpc, onProgress = 
     } catch (error) {
       answer = { ok: false, error: String(error?.message || error) };
     }
+    if (stopped()) return { ok: false, error: 'sync-cancelled', uploaded, skipped };
     if (!answer || answer.ok !== true) {
       const code = answer && answer.error ? String(answer.error) : 'webdav-failed';
       if (UPLOAD_SKIPPABLE_ERRORS.has(code.split(':')[0])) {
@@ -938,18 +1156,22 @@ export const uploadWebdavSnapshot = async ({ entries, config, rpc, onProgress = 
       }
       return { ok: false, error: code, uploaded, skipped, failedId: entry.id };
     }
-    uploaded.push({
+    if (!computer && typeof answer.computer === 'string' && answer.computer) computer = answer.computer;
+    const uploadedEntry = {
       id: entry.id,
       version: entry.version,
       enabled: entry.enabled === true,
       file: String(answer.file ?? ''),
       sha256: String(answer.sha256 ?? ''),
       size: Number(answer.size) || 0,
-    });
+    };
+    if (typeof entry.icon === 'string' && entry.icon) uploadedEntry.icon = entry.icon;
+    uploaded.push(uploadedEntry);
   }
   if (uploaded.length === 0) {
     return { ok: false, error: skipped.length > 0 ? skipped[0].error : 'webdav-list-invalid', uploaded, skipped };
   }
+  if (stopped()) return { ok: false, error: 'sync-cancelled', uploaded, skipped };
   let manifestAnswer;
   try {
     manifestAnswer = await rpc('webdav.uploadManifest', { config, mods: uploaded });
@@ -959,7 +1181,8 @@ export const uploadWebdavSnapshot = async ({ entries, config, rpc, onProgress = 
   if (!manifestAnswer || manifestAnswer.ok !== true) {
     return { ok: false, error: manifestAnswer && manifestAnswer.error ? String(manifestAnswer.error) : 'webdav-failed', uploaded, skipped };
   }
-  return { ok: true, uploaded, skipped };
+  if (typeof manifestAnswer.computer === 'string' && manifestAnswer.computer) computer = manifestAnswer.computer;
+  return { ok: true, uploaded, skipped, computer };
 };
 
 // ---------------------------------------------------------------- 与宿主 / JES 的桥
@@ -973,16 +1196,17 @@ const readBridge = () => {
   }
 };
 
-const readHostMods = async () => {
+/** 读取宿主模组列表并要求接口可用；启用状态相关流程不能把接口失败当成全部未启用。 */
+const readHostModsStrict = async () => {
   const bridge = readBridge();
-  if (!bridge || typeof bridge.listMods !== 'function') return [];
+  if (!bridge || typeof bridge.listMods !== 'function') return { ok: false, error: 'host-mods-unavailable' };
   try {
     const answer = await bridge.listMods();
-    if (Array.isArray(answer)) return answer;
-    if (answer && Array.isArray(answer.mods)) return answer.mods;
-    return [];
+    if (Array.isArray(answer)) return { ok: true, mods: answer };
+    if (answer && Array.isArray(answer.mods)) return { ok: true, mods: answer.mods };
+    return { ok: false, error: 'host-mods-unavailable' };
   } catch {
-    return [];
+    return { ok: false, error: 'host-mods-unavailable' };
   }
 };
 
@@ -1160,6 +1384,35 @@ const CSS_TEXT = `
 .fms-field { display:flex; flex-direction:column; gap:3px; flex:1 1 220px; min-width:0; }
 .fms-field-label { font-size:11px; opacity:0.7; }
 .fms-field-hint { font-size:11px; opacity:0.58; }
+.fms-shell { display:flex; width:100%; min-height:540px; border:1px solid rgba(127,127,127,0.3); border-radius:12px; overflow:hidden; background:var(--folium-bg, rgba(127,127,127,0.02)); box-sizing:border-box; }
+.fms-sidebar { width:220px; flex:0 0 220px; box-sizing:border-box; border-right:1px solid rgba(127,127,127,0.3); padding:18px 14px 14px; display:flex; flex-direction:column; gap:18px; }
+.fms-sidebar-nav { display:flex; flex-direction:column; gap:12px; }
+.fms-side-tab { min-height:38px; padding:7px 12px; border-radius:10px; border:1px solid rgba(127,127,127,0.35); background:transparent; color:inherit; font:inherit; cursor:pointer; }
+.fms-side-tab.fms-active { background:rgba(127,127,127,0.22); border-color:rgba(127,127,127,0.5); font-weight:600; }
+.fms-side-tab:disabled { opacity:0.55; cursor:default; }
+.fms-sidebar-footer { margin-top:auto; text-align:center; font-size:11px; line-height:1.5; opacity:0.72; }
+.fms-main { flex:1 1 auto; min-width:0; position:relative; display:flex; flex-direction:column; gap:16px; padding:24px 28px 92px; box-sizing:border-box; }
+.fms-main-title { font-size:28px; font-weight:700; line-height:1.2; margin:0; letter-spacing:-0.01em; }
+.fms-sub-tabs { display:flex; gap:10px; flex-wrap:wrap; }
+.fms-sub-tab { min-width:112px; min-height:38px; padding:6px 16px; border-radius:10px; border:1px solid rgba(127,127,127,0.35); background:transparent; color:inherit; font:inherit; cursor:pointer; }
+.fms-sub-tab.fms-active { background:rgba(127,127,127,0.22); border-color:rgba(127,127,127,0.5); font-weight:600; }
+.fms-sub-tab:disabled { opacity:0.55; cursor:default; }
+.fms-view { display:flex; flex-direction:column; gap:14px; flex:1; min-height:0; }
+.fms-sync-panel { display:flex; flex-direction:column; gap:14px; flex:1; min-height:0; }
+.fms-sync-panel > .fms-view { flex:0 0 auto; }
+.fms-empty { flex:1; min-height:260px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; opacity:0.85; text-align:center; }
+.fms-empty-face { font-size:34px; line-height:1; font-weight:600; letter-spacing:1px; }
+.fms-empty-text { font-size:22px; font-weight:600; }
+.fms-refresh-btn { position:absolute; right:26px; bottom:22px; width:54px; height:54px; border-radius:50%; border:1px solid rgba(127,127,127,0.35); background:rgba(127,127,127,0.12); color:inherit; font-size:26px; line-height:1; cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0; }
+.fms-refresh-btn:hover { background:rgba(127,127,127,0.22); }
+.fms-refresh-btn:disabled { opacity:0.45; cursor:default; }
+.fms-root.fms-compact .fms-shell { flex-direction:column; min-height:0; }
+.fms-root.fms-compact .fms-sidebar { width:100%; flex:0 0 auto; border-right:0; border-bottom:1px solid rgba(127,127,127,0.3); padding:10px 12px; flex-direction:row; align-items:center; gap:10px; }
+.fms-root.fms-compact .fms-sidebar-nav { flex-direction:row; gap:8px; flex:1; }
+.fms-root.fms-compact .fms-side-tab { flex:1; min-height:32px; padding:4px 8px; }
+.fms-root.fms-compact .fms-sidebar-footer { margin-top:0; text-align:right; white-space:nowrap; }
+.fms-root.fms-compact .fms-main { padding:14px 14px 84px; }
+.fms-root.fms-compact .fms-main-title { font-size:20px; }
 .fms-input { font:inherit; font-size:12px; width:100%; box-sizing:border-box; padding:5px 8px; border-radius:8px; border:1px solid rgba(127,127,127,0.32); background:rgba(127,127,127,0.08); color:inherit; outline:none; }
 .fms-input::placeholder { color:inherit; opacity:0.45; }
 .fms-input:disabled { opacity:0.55; }
@@ -1172,7 +1425,7 @@ const CSS_TEXT = `
  * @param {Element} container
  * @param {{ variant?: 'page'|'tab'|'section', settings?: object, rpc?: Function, toast?: Function }} [options]
  */
-export const mountSyncPage = (container, { variant = 'page', settings = null, rpc: rpcOption = null, toast: toastOption = null, secrets: secretsOption = null } = {}) => {
+export const mountSyncPage = (container, { variant = 'page', settings = null, rpc: rpcOption = null, toast: toastOption = null, secrets: secretsOption = null, icon: iconOption = null } = {}) => {
   const compact = variant === 'tab';
   const t = createTranslator(currentLocale());
   const rpc = typeof rpcOption === 'function' ? rpcOption : (name, payload) => Promise.resolve({ ok: false, error: `no-rpc:${name}` });
@@ -1183,7 +1436,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     flexDirection: 'column',
     gap: compact ? '10px' : '14px',
     width: '100%',
-    maxWidth: compact ? 'none' : '860px',
+    maxWidth: compact ? 'none' : '1080px',
     margin: '0 auto',
     boxSizing: 'border-box',
     fontFamily: 'var(--folium-font, inherit)',
@@ -1205,12 +1458,24 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   const statusCells = new Map();
 
   let currentMode = normalizeSyncMode(settings && typeof settings.get === 'function' ? settings.get().syncMode : DEFAULT_SYNC_MODE);
+  let activeView = 'sync'; // 'sync' | 'settings'
+  let activeSyncTab = 'sync'; // 'sync' | 'upload'
   let webdavPlanLoading = false;
   let webdavPlanToken = 0;
   let webdavManifest = null;
   let webdavPlanItems = [];
   let webdavCompleted = false;
-  let webdavUploadCount = 0;
+  let webdavComputers = [];
+  let webdavSelectedComputer = null;
+  let webdavComputerButtons = [];
+  let webdavUploadEntries = [];
+  let webdavUploadSelected = new Set();
+  let webdavUploadKnownIds = new Set();
+  let webdavUploadCheckboxes = [];
+  let webdavUploadToken = 0;
+  let webdavUploadLoadError = '';
+  let localComputerName = '';
+  let disposed = false;
   const webdavStatusCells = new Map();
   let pendingMode = null;
   let retryButton = null;
@@ -1251,11 +1516,49 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     input,
     hintText ? el('div', { fontSize: '11px', opacity: '0.58' }, hintText) : null);
 
-  // ---- 头部
-  root.append(el('div', { display: 'flex', flexDirection: 'column', gap: '3px' },
-    el('div', { fontSize: compact ? '15px' : '20px', fontWeight: '600', letterSpacing: '-0.01em' }, t('title')),
-    el('div', { fontSize: '12px', opacity: '0.68' }, t('subtitle'))));
+  /** 模组列表左侧的小图标：有预览图就显示；加载失败先试本地回退图，再退回首字母占位。 */
+  const iconBox = (iconUrl, name, fallbackUrl = '') => {
+    const box = el('div', { width: '34px', height: '34px', flex: '0 0 34px', borderRadius: '8px', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(127,127,127,0.16)', fontSize: '14px', fontWeight: '600', opacity: '0.9' });
+    const label = String(name || '').trim().charAt(0).toUpperCase() || '?';
+    if (typeof iconUrl === 'string' && iconUrl) {
+      const img = el('img');
+      img.setAttribute('alt', '');
+      img.setAttribute('loading', 'lazy');
+      img.style.width = '100%';
+      img.style.height = '100%';
+      img.style.objectFit = 'cover';
+      img.style.display = 'block';
+      let currentSrc = iconUrl;
+      const showLetter = () => {
+        try {
+          img.remove();
+        } catch {
+          // 节点已不存在
+        }
+        setText(box, label);
+      };
+      img.addEventListener('error', () => {
+        if (typeof fallbackUrl === 'string' && fallbackUrl && fallbackUrl !== currentSrc) {
+          currentSrc = fallbackUrl;
+          img.setAttribute('src', currentSrc);
+          return;
+        }
+        showLetter();
+      });
+      img.setAttribute('src', currentSrc);
+      box.append(img);
+    } else {
+      box.append(el('span', null, label));
+    }
+    return box;
+  };
 
+  const itemNeedsSync = (item) => Boolean(item) && (item.action === 'install' || item.action === 'update'
+    || ((item.action === 'uptodate' || item.action === 'newer' || item.action === 'not-found')
+      && Boolean(item.installedVersion) && readAutoEnable()
+      && ((item.enabled === true && !item.currentlyEnabled) || (item.enabled === false && item.currentlyEnabled))));
+
+  // ---- 外框：左侧导航 + 右侧内容
   const cardStyle = {
     display: 'flex',
     flexDirection: 'column',
@@ -1267,7 +1570,59 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   };
   const rowStyle = { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'flex-end' };
 
-  // ---- 同步方式选择 + 通用设置
+  const shell = el('div');
+  shell.className = 'fms-shell';
+  const sidebar = el('aside');
+  sidebar.className = 'fms-sidebar';
+  sidebar.setAttribute('data-section', 'sidebar');
+  const sidebarNav = el('div');
+  sidebarNav.className = 'fms-sidebar-nav';
+  const navSyncButton = button(t('nav.sync'));
+  navSyncButton.className = 'fms-side-tab fms-active';
+  navSyncButton.setAttribute('data-nav', 'sync');
+  const navSettingsButton = button(t('nav.settings'));
+  navSettingsButton.className = 'fms-side-tab';
+  navSettingsButton.setAttribute('data-nav', 'settings');
+  sidebarNav.append(navSyncButton, navSettingsButton);
+  const sidebarFooter = el('div');
+  sidebarFooter.className = 'fms-sidebar-footer';
+  sidebarFooter.append(
+    el('div', null, t('sidebar.version', { version: MOD_VERSION })),
+    el('div', null, t('sidebar.by', { author: 'Minecraftmc22' })),
+  );
+  sidebar.append(sidebarNav, sidebarFooter);
+
+  const main = el('div');
+  main.className = 'fms-main';
+  const mainTitle = el('div', null, t('title'));
+  mainTitle.className = 'fms-main-title';
+
+  const syncWorkspace = el('div');
+  syncWorkspace.className = 'fms-view';
+  syncWorkspace.setAttribute('data-view', 'sync');
+  const subTabs = el('div');
+  subTabs.className = 'fms-sub-tabs';
+  const syncTabButton = button(t('sync.tab.sync'));
+  syncTabButton.className = 'fms-sub-tab fms-active';
+  syncTabButton.setAttribute('data-sync-tab', 'sync');
+  const uploadTabButton = button(t('sync.tab.upload'));
+  uploadTabButton.className = 'fms-sub-tab';
+  uploadTabButton.setAttribute('data-sync-tab', 'upload');
+  subTabs.append(syncTabButton, uploadTabButton);
+  syncWorkspace.append(subTabs);
+  const syncPanel = el('div');
+  syncPanel.className = 'fms-sync-panel';
+  syncPanel.setAttribute('data-sync-panel', 'sync');
+  const uploadPanel = el('div');
+  uploadPanel.className = 'fms-view';
+  uploadPanel.setAttribute('data-sync-panel', 'upload');
+  syncWorkspace.append(syncPanel, uploadPanel);
+
+  const settingsWorkspace = el('div');
+  settingsWorkspace.className = 'fms-view';
+  settingsWorkspace.setAttribute('data-view', 'settings');
+
+  // ---- 同步方式选择 + 通用设置（设置页）
   const modeCard = el('div', cardStyle);
   modeCard.className = 'fms-card';
   modeCard.setAttribute('data-section', 'mode');
@@ -1286,6 +1641,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     if (isLocked() || !settings || typeof settings.set !== 'function') return;
     settings.set({ autoEnable: !readAutoEnable() });
     refreshAutoEnableButton();
+    syncButtons();
   });
   modeCard.append(
     el('div', { fontSize: '14px', fontWeight: '600' }, t('mode.title')),
@@ -1297,7 +1653,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, autoEnableButton),
   );
 
-  // ---- WebDAV 配置（方式一 / 三显示）
+  // ---- WebDAV 配置（设置页；方式一 / 三显示）
   const webdavCard = el('div', cardStyle);
   webdavCard.className = 'fms-card';
   webdavCard.setAttribute('data-section', 'webdav-config');
@@ -1335,8 +1691,9 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, saveWebdavButton, clearWebdavPasswordButton, confirmWebdavPasswordButton),
     webdavFeedback,
   );
+  settingsWorkspace.append(modeCard, webdavCard);
 
-  // ---- 导出卡
+  // ---- 导出卡（上传模组页，非方式一）
   const exportCard = el('div', cardStyle);
   exportCard.className = 'fms-card';
   exportCard.setAttribute('data-section', 'export');
@@ -1349,9 +1706,9 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, exportButton, copyButton),
   );
 
-  // ---- 导入卡（方式二 / 三共用官方市场计划区）
-  const importCard = el('div', cardStyle);
-  importCard.className = 'fms-card';
+  // ---- 同步模组（方式二 / 三：JSON 文件 / WebDAV JSON + 官方市场计划区）
+  const importCard = el('div');
+  importCard.className = 'fms-view';
   importCard.setAttribute('data-section', 'import');
   const fileInput = el('input');
   fileInput.type = 'file';
@@ -1360,10 +1717,15 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   fileInput.setAttribute('data-field', 'file-input');
   const chooseButton = button(t('import.choose'));
   chooseButton.setAttribute('data-action', 'choose-file');
+  const importIntro = el('div', { display: 'flex', flexDirection: 'column', gap: '4px' },
+    el('div', { fontSize: '14px', fontWeight: '600' }, t('import.title')),
+    el('div', { fontSize: '12px', opacity: '0.68' }, t('import.hint')));
+  importIntro.setAttribute('data-section', 'import-intro');
   const fileMeta = el('div', { fontSize: '12px', opacity: '0.7' }, '');
   const fileError = el('div', { fontSize: '12px' }, '');
   const catalogBox = el('div', { display: 'flex', flexDirection: 'column', gap: '6px' });
   const planHost = el('div', { display: 'flex', flexDirection: 'column', gap: '8px' });
+  planHost.setAttribute('data-section', 'import-plan');
   const bridgeNote = el('div', { fontSize: '12px', display: 'none' }, t('import.noBridge'));
   bridgeNote.className = 'fms-warn';
   const tableHost = el('div', { overflowX: 'auto' });
@@ -1378,34 +1740,75 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   const fetchJsonButton = button(t('wdJson.fetchButton'));
   fetchJsonButton.setAttribute('data-action', 'json-fetch');
   const wdJsonMessage = el('div', { fontSize: '12px' }, '');
-  const wdJsonBox = el('div', { display: 'flex', flexDirection: 'column', gap: '6px' },
+  const wdJsonUploadMessage = el('div', { fontSize: '12px' }, '');
+  const wdJsonSyncBlock = el('div', cardStyle);
+  wdJsonSyncBlock.className = 'fms-card';
+  wdJsonSyncBlock.setAttribute('data-section', 'webdav-json');
+  wdJsonSyncBlock.append(
     el('div', { fontSize: '12px', opacity: '0.68' }, t('wdJson.hint')),
-    el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, uploadJsonButton, fetchJsonButton),
-    wdJsonMessage);
-  wdJsonBox.setAttribute('data-section', 'webdav-json');
-  planHost.append(bridgeNote, tableHost, el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, startButton), summaryEl, confirmHint);
+    el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, fetchJsonButton),
+    wdJsonMessage,
+  );
+  planHost.append(tableHost, el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, startButton), summaryEl, confirmHint);
   importCard.append(
-    el('div', { fontSize: '14px', fontWeight: '600' }, t('import.title')),
-    el('div', { fontSize: '12px', opacity: '0.68' }, t('import.hint')),
-    wdJsonBox,
+    wdJsonSyncBlock,
+    importIntro,
     el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, chooseButton, fileMeta, fileInput),
     fileError,
     catalogBox,
+    bridgeNote,
     planHost,
   );
 
-  // ---- 方式一：WebDAV 同步所有模组
-  const wdModsCard = el('div', cardStyle);
-  wdModsCard.className = 'fms-card';
+  // ---- 上传模组页（方式三：上传当前 JSON；方式一：上传全部模组；方式二：导出 JSON）
+  const wdJsonUploadBlock = el('div', cardStyle);
+  wdJsonUploadBlock.className = 'fms-card';
+  wdJsonUploadBlock.setAttribute('data-section', 'webdav-json-upload');
+  wdJsonUploadBlock.append(
+    el('div', { fontSize: '14px', fontWeight: '600' }, t('wdJson.uploadTitle')),
+    el('div', { fontSize: '12px', opacity: '0.68' }, t('wdJson.hint')),
+    el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, uploadJsonButton),
+    wdJsonUploadMessage,
+  );
+
+  // ---- 方式一：WebDAV 同步所有模组（同步页 + 上传页）
+  const wdModsCard = el('div');
+  wdModsCard.className = 'fms-view';
   wdModsCard.setAttribute('data-section', 'webdav-mods');
+  const wdUploadLocation = el('div', { fontSize: '12px', opacity: '0.68' }, '');
   const wdUploadSummary = el('div', { fontSize: '12px', opacity: '0.68' }, '…');
+  const wdUploadSelectAllInput = document.createElement('input');
+  wdUploadSelectAllInput.type = 'checkbox';
+  wdUploadSelectAllInput.checked = true;
+  wdUploadSelectAllInput.setAttribute('data-field', 'wd-upload-select-all');
+  const wdUploadSelectAll = el('label', { display: 'flex', gap: '6px', alignItems: 'center', cursor: 'pointer', fontSize: '12px' },
+    wdUploadSelectAllInput, el('span', null, t('wdMods.uploadSelectAll')));
+  const wdUploadList = el('div', { display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '300px', overflowY: 'auto', paddingRight: '4px' });
+  wdUploadList.setAttribute('data-section', 'webdav-upload-list');
   const wdUploadButton = button(t('wdMods.uploadButton', { count: 0 }), true);
   wdUploadButton.setAttribute('data-action', 'wd-upload');
   const wdUploadMessage = el('div', { fontSize: '12px' }, '');
+  const wdUploadCard = el('div', cardStyle);
+  wdUploadCard.className = 'fms-card';
+  wdUploadCard.setAttribute('data-section', 'webdav-mods-upload');
+  wdUploadCard.append(
+    el('div', { fontSize: '14px', fontWeight: '600' }, t('wdMods.title')),
+    el('div', { fontSize: '12px', opacity: '0.68' }, t('wdMods.hint')),
+    wdUploadLocation,
+    el('div', { display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', justifyContent: 'space-between' }, wdUploadSelectAll, wdUploadSummary),
+    wdUploadList,
+    el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, wdUploadButton),
+    wdUploadMessage,
+  );
   const wdFetchButton = button(t('wdMods.fetchButton'));
   wdFetchButton.setAttribute('data-action', 'wd-fetch');
   const wdFetchMeta = el('div', { fontSize: '12px', opacity: '0.7' }, '');
   const wdFetchMessage = el('div', { fontSize: '12px' }, '');
+  const wdComputerBox = el('div', { display: 'none', flexDirection: 'column', gap: '6px' });
+  wdComputerBox.setAttribute('data-section', 'webdav-computers');
+  const wdComputerTitle = el('div', { fontSize: '12px', opacity: '0.68' }, t('wdMods.computersTitle'));
+  const wdComputerRow = el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' });
+  wdComputerBox.append(wdComputerTitle, wdComputerRow);
   const wdBridgeNote = el('div', { fontSize: '12px', display: 'none' }, t('import.noBridge'));
   wdBridgeNote.className = 'fms-warn';
   const wdTableHost = el('div', { overflowX: 'auto' });
@@ -1414,28 +1817,156 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   wdStartButton.disabled = true;
   wdStartButton.setAttribute('data-action', 'wd-start');
   const wdSummaryEl = el('div', { fontSize: '12px', opacity: '0.82', whiteSpace: 'pre-wrap' }, '');
-  wdModsCard.append(
-    el('div', { fontSize: '14px', fontWeight: '600' }, t('wdMods.title')),
+  const wdFetchCard = el('div', cardStyle);
+  wdFetchCard.className = 'fms-card';
+  wdFetchCard.append(
     el('div', { fontSize: '12px', opacity: '0.68' }, t('wdMods.hint')),
-    wdUploadSummary,
-    el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, wdUploadButton),
-    wdUploadMessage,
-    el('div', { borderTop: '1px solid rgba(127,127,127,0.2)', margin: '2px 0' }),
     el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, wdFetchButton, wdFetchMeta),
+    wdComputerBox,
     wdFetchMessage,
-    wdBridgeNote,
+  );
+  const wdConfirmHint = el('div', { fontSize: '12px', opacity: '0.62' }, t('import.confirmHint'));
+  const wdPlanHost = el('div', { display: 'flex', flexDirection: 'column', gap: '8px' });
+  wdPlanHost.setAttribute('data-section', 'webdav-plan');
+  wdPlanHost.append(
     wdTableHost,
     el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }, wdStartButton),
     wdSummaryEl,
-    el('div', { fontSize: '12px', opacity: '0.62' }, t('import.confirmHint')),
+    wdConfirmHint,
   );
+  wdModsCard.append(wdFetchCard, wdBridgeNote, wdPlanHost);
 
-  root.append(modeCard, webdavCard, exportCard, importCard, wdModsCard);
+  // ---- 空状态 + 右下角刷新
+  const syncEmpty = el('div');
+  syncEmpty.className = 'fms-empty';
+  syncEmpty.setAttribute('data-section', 'sync-empty');
+  syncEmpty.append(
+    el('div', { fontSize: '34px', lineHeight: '1', fontWeight: '600', letterSpacing: '1px' }, ':('),
+    el('div', { fontSize: '22px', fontWeight: '600' }, t('sync.empty')),
+  );
+  const refreshButton = button('↻');
+  refreshButton.className = 'fms-refresh-btn';
+  refreshButton.setAttribute('data-action', 'refresh-sync');
+  refreshButton.setAttribute('aria-label', t('sync.refresh'));
+  refreshButton.title = t('sync.refresh');
+  if (typeof iconOption === 'function') {
+    let iconPromise = null;
+    try {
+      iconPromise = iconOption('refresh-cw', { size: 24 });
+    } catch {
+      iconPromise = null;
+    }
+    if (iconPromise && typeof iconPromise.then === 'function') {
+      iconPromise.then((svg) => {
+        if (!svg || !refreshButton.isConnected) return;
+        try {
+          refreshButton.replaceChildren(svg);
+        } catch {
+          // 保持按钮里的刷新字形兜底
+        }
+      }).catch(() => { /* 图标是锦上添花，拿不到就保留字形 */ });
+    }
+  }
+
+  syncPanel.append(importCard, wdModsCard, syncEmpty);
+  uploadPanel.append(wdUploadCard, exportCard, wdJsonUploadBlock);
+  main.append(mainTitle, syncWorkspace, settingsWorkspace, refreshButton);
+  shell.append(sidebar, main);
+  root.append(shell);
+
+  const refreshUploadLocation = () => {
+    setText(wdUploadLocation, t('wdMods.uploadFolder', { computer: localComputerName || t('wdMods.computerPending') }));
+  };
+
+  const selectedUploadCount = () => webdavUploadEntries.filter((entry) => webdavUploadSelected.has(entry.id)).length;
+
+  const updateUploadSelectionUI = () => {
+    const total = webdavUploadEntries.length;
+    const selected = selectedUploadCount();
+    wdUploadSelectAllInput.checked = total > 0 && selected === total;
+    wdUploadSelectAllInput.disabled = isLocked() || total === 0 || Boolean(webdavUploadLoadError);
+    setText(wdUploadSummary, webdavUploadLoadError || (total > 0 ? t('wdMods.uploadSummary', { selected, total }) : t('wdMods.uploadEmpty')));
+    wdUploadButton.disabled = isLocked() || selected === 0 || Boolean(webdavUploadLoadError);
+    wdUploadButton.textContent = t('wdMods.uploadButton', { count: selected });
+    webdavUploadCheckboxes.forEach(({ input, id }) => {
+      input.checked = webdavUploadSelected.has(id);
+      input.disabled = isLocked() || Boolean(webdavUploadLoadError);
+    });
+  };
+
+  const renderUploadList = () => {
+    clearNode(wdUploadList);
+    webdavUploadCheckboxes = [];
+    if (!webdavUploadEntries.length) return;
+    webdavUploadEntries.forEach((entry) => {
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = webdavUploadSelected.has(entry.id);
+      checkbox.setAttribute('data-mod-id', entry.id);
+      checkbox.disabled = isLocked();
+      checkbox.addEventListener('change', () => {
+        if (isLocked()) {
+          checkbox.checked = webdavUploadSelected.has(entry.id);
+          return;
+        }
+        if (checkbox.checked) webdavUploadSelected.add(entry.id);
+        else webdavUploadSelected.delete(entry.id);
+        updateUploadSelectionUI();
+      });
+      webdavUploadCheckboxes.push({ input: checkbox, id: entry.id });
+      const enabledKey = entry.enabled === null ? 'common.unknown' : (entry.enabled ? 'common.enabled' : 'common.disabled');
+      const badge = el('span', { fontSize: '11px', flex: '0 0 auto' }, t(enabledKey));
+      badge.className = entry.enabled === true ? 'fms-ok' : 'fms-muted-cell';
+      const row = el('label', { display: 'flex', alignItems: 'center', gap: '10px', padding: '6px 8px', border: '1px solid rgba(127,127,127,0.22)', borderRadius: '8px', background: 'rgba(127,127,127,0.04)', cursor: 'pointer' },
+        checkbox,
+        iconBox(entry.icon, entry.name || entry.id),
+        el('div', { display: 'flex', flexDirection: 'column', gap: '2px', flex: '1 1 auto', minWidth: '0' },
+          el('div', { fontWeight: '600', fontSize: '13px' }, entry.name || entry.id),
+          el('div', { fontSize: '11px', opacity: '0.62', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', wordBreak: 'break-all' }, `${entry.id} · v${entry.version || '—'}`)),
+        badge);
+      wdUploadList.append(row);
+    });
+  };
+
+  const renderWebdavComputers = () => {
+    clearNode(wdComputerRow);
+    webdavComputerButtons = [];
+    if (!webdavComputers.length) {
+      wdComputerBox.style.display = 'none';
+      return;
+    }
+    wdComputerBox.style.display = '';
+    webdavComputers.forEach((computer) => {
+      const label = computer === localComputerName ? `${computer}${t('wdMods.localMark')}` : computer;
+      const btn = button(label);
+      btn.className = computer === webdavSelectedComputer ? 'fms-btn fms-primary' : 'fms-btn';
+      btn.setAttribute('data-computer', computer);
+      btn.disabled = isLocked();
+      btn.addEventListener('click', () => {
+        if (isLocked()) return;
+        void runWebdavFetch(computer);
+      });
+      webdavComputerButtons.push(btn);
+      wdComputerRow.append(btn);
+    });
+  };
+
+  const setLocalComputerName = (name) => {
+    if (typeof name !== 'string' || !name || name === localComputerName) return;
+    localComputerName = name;
+    refreshUploadLocation();
+    renderWebdavComputers();
+  };
 
   const syncButtons = () => {
     const locked = isLocked();
-    const actionable = planItems.filter((item) => item.action === 'install' || item.action === 'update').length;
-    const wdActionable = webdavPlanItems.filter((item) => item.action === 'install' || item.action === 'update').length;
+    const actionable = planItems.filter(itemNeedsSync).length;
+    const wdActionable = webdavPlanItems.filter(itemNeedsSync).length;
+    navSyncButton.disabled = locked;
+    navSettingsButton.disabled = locked;
+    syncTabButton.disabled = locked;
+    uploadTabButton.disabled = locked;
+    refreshButton.disabled = locked;
     exportButton.disabled = locked;
     copyButton.disabled = locked;
     for (const mode of SYNC_MODES) modeButtons[mode].disabled = locked;
@@ -1450,13 +1981,31 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     startButton.textContent = actionable > 0 ? t('import.start', { count: actionable }) : t('import.nothing');
     uploadJsonButton.disabled = locked;
     fetchJsonButton.disabled = locked;
-    wdUploadButton.disabled = locked || webdavUploadCount === 0;
-    wdUploadButton.textContent = t('wdMods.uploadButton', { count: webdavUploadCount });
+    updateUploadSelectionUI();
+    webdavComputerButtons.forEach((btn) => { btn.disabled = locked; });
     wdFetchButton.disabled = locked;
-    wdStartButton.disabled = locked || webdavCompleted || !webdavManifest || wdActionable === 0;
+    wdStartButton.disabled = locked || webdavCompleted || !webdavManifest || !webdavSelectedComputer || wdActionable === 0;
     wdStartButton.textContent = wdActionable > 0 ? t('wdMods.startButton', { count: wdActionable }) : t('wdMods.nothing');
     if (retryButton) retryButton.disabled = locked;
     if (pendingMode !== null && !locked) queueMicrotask(applyPendingMode);
+    updateSyncEmptyState();
+  };
+
+  /** 同步列表为空时显示空状态；有列表时把对应计划区露出来。 */
+  const updateSyncEmptyState = () => {
+    const mode = normalizeSyncMode(currentMode);
+    const isSyncTab = activeView === 'sync' && activeSyncTab === 'sync';
+    const hasPlan = mode === 'webdav-mods' ? webdavPlanItems.length > 0 : planItems.length > 0;
+    const loading = mode === 'webdav-mods' ? webdavPlanLoading : loadingPlan;
+    syncEmpty.style.display = isSyncTab && !hasPlan && !loading ? '' : 'none';
+    if (mode === 'json') importIntro.style.display = hasPlan ? 'none' : '';
+    if (mode === 'webdav-mods') {
+      wdPlanHost.style.display = hasPlan ? 'flex' : 'none';
+      planHost.style.display = 'none';
+    } else {
+      planHost.style.display = hasPlan ? 'flex' : 'none';
+      wdPlanHost.style.display = 'none';
+    }
   };
 
   const paintStatusCell = (cell, patch) => {
@@ -1471,8 +2020,16 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     node.className = tone === 'err' ? 'fms-err' : tone === 'ok' ? 'fms-ok' : tone === 'warn' ? 'fms-warn' : tone === 'info' ? 'fms-info' : '';
   };
 
+  const refreshConfirmHints = () => {
+    const hint = t(readAutoEnable() ? 'import.confirmHint' : 'import.confirmHintOff');
+    setText(confirmHint, hint);
+    setText(wdConfirmHint, hint);
+  };
+
   const refreshAutoEnableButton = () => {
-    setText(autoEnableButton, `${t('settings.autoEnable')}：${readAutoEnable() ? t('toggle.on') : t('toggle.off')}`);
+    const separator = t.locale === 'zh-CN' ? '：' : ': ';
+    setText(autoEnableButton, `${t('settings.autoEnable')}${separator}${readAutoEnable() ? t('toggle.on') : t('toggle.off')}`);
+    refreshConfirmHints();
   };
 
   const refreshWebdavForm = () => {
@@ -1663,15 +2220,22 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   });
 
   // ---- 导出
-  const gatherEntries = async () => {
-    const installedRes = await rpc('sync.installed');
+  const gatherEntries = async ({ withIcons = false } = {}) => {
+    const installedRes = withIcons ? await rpc('sync.installed', { icons: true }) : await rpc('sync.installed');
     if (!installedRes || installedRes.ok !== true) throw new Error((installedRes && installedRes.error) || 'installed-unavailable');
-    const hostMods = await readHostMods();
+    const hostState = await readHostModsStrict();
+    if (!hostState.ok) throw new Error(hostState.error || 'host-mods-unavailable');
+    const hostMods = hostState.mods;
     const hostById = new Map(hostMods.map((item) => [item && item.id, item]));
     const installed = Array.isArray(installedRes.mods) ? installedRes.mods : [];
     return {
       installed,
-      entries: installed.map((item) => ({ id: item.id, version: item.version, enabled: Boolean(hostById.get(item.id) && hostById.get(item.id).enabled) })),
+      entries: installed.map((item) => {
+        const entry = { id: item.id, version: item.version, enabled: Boolean(hostById.get(item.id) && hostById.get(item.id).enabled) };
+        if (withIcons && typeof item.icon === 'string' && item.icon) entry.icon = item.icon;
+        return entry;
+      }),
+      computer: typeof installedRes.computer === 'string' ? installedRes.computer : '',
     };
   };
 
@@ -1736,7 +2300,10 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   const renderPlan = () => {
     clearNode(tableHost);
     statusCells.clear();
-    if (!planItems.length) return;
+    if (!planItems.length) {
+      syncButtons();
+      return;
+    }
     const table = el('table');
     table.className = 'fms-table';
     const headRow = el('tr');
@@ -1745,11 +2312,17 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     });
     const thead = el('thead', null, headRow);
     const tbody = el('tbody');
-    const actionable = planItems.filter((item) => item.action === 'install' || item.action === 'update').length;
+    const actionable = planItems.filter(itemNeedsSync).length;
     planItems.forEach((item) => {
+      const enabledTag = el('div', { fontSize: '11px' }, t(item.enabled ? 'common.enabled' : 'common.disabled'));
+      enabledTag.className = item.enabled ? 'fms-ok' : 'fms-muted-cell';
       const nameCell = el('td', null,
-        el('div', { fontWeight: '600' }, item.name || item.id),
-        el('div', { fontSize: '11px', opacity: '0.62', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', wordBreak: 'break-all' }, item.id));
+        el('div', { display: 'flex', alignItems: 'center', gap: '8px' },
+          iconBox(item.icon, item.name || item.id, item.localIcon),
+          el('div', { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
+            el('div', { fontWeight: '600' }, item.name || item.id),
+            el('div', { fontSize: '11px', opacity: '0.62', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', wordBreak: 'break-all' }, item.id),
+            enabledTag)));
       const actionCell = el('td', null, actionLabel(item));
       if (item.action === 'install' || item.action === 'update') {
         if (item.listVersion && item.targetVersion && item.listVersion !== item.targetVersion) {
@@ -1838,7 +2411,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     }
     let installedRes;
     try {
-      installedRes = await rpc('sync.installed');
+      installedRes = await rpc('sync.installed', { icons: true });
     } catch (error) {
       installedRes = { ok: false, error: String(error?.message || error) };
     }
@@ -1847,8 +2420,13 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       showLoadError(t('import.installedError', { error: describeError(installedRes && installedRes.error, t) }));
       return;
     }
-    const hostMods = await readHostMods();
+    const hostState = await readHostModsStrict();
     if (token !== loadToken) return;
+    if (!hostState.ok) {
+      showLoadError(t('import.hostStateError', { error: describeError(hostState.error, t) }));
+      return;
+    }
+    const hostMods = hostState.mods;
     catalogState = catalogRes;
     loadingPlan = false;
     clearNode(catalogBox);
@@ -1873,16 +2451,16 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     if (isLocked()) return;
     busy = true;
     syncButtons();
-    setFeedback(wdJsonMessage, '', '');
+    setFeedback(wdJsonUploadMessage, '', '');
     try {
       const configResult = await commitWebdavForm();
       if (!configResult.ok) {
-        setFeedback(wdJsonMessage, t('wdJson.uploadFailed', { error: describeError(configResult.error, t) }), 'err');
+        setFeedback(wdJsonUploadMessage, t('wdJson.uploadFailed', { error: describeError(configResult.error, t) }), 'err');
         return;
       }
       if (!webdavPasswordReady()) {
         const message = t('wdJson.uploadFailed', { error: describeError('webdav-password-unbound', t) });
-        setFeedback(wdJsonMessage, message, 'err');
+        setFeedback(wdJsonUploadMessage, message, 'err');
         toast(message, 'error');
         return;
       }
@@ -1896,16 +2474,16 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       }
       if (!res || res.ok !== true) {
         const message = t('wdJson.uploadFailed', { error: describeError(res && res.error, t) });
-        setFeedback(wdJsonMessage, message, 'err');
+        setFeedback(wdJsonUploadMessage, message, 'err');
         toast(message, 'error');
         return;
       }
       const done = t('wdJson.uploadDone', { count: entries.length });
-      setFeedback(wdJsonMessage, done, 'ok');
+      setFeedback(wdJsonUploadMessage, done, 'ok');
       toast(done, 'success');
     } catch (error) {
       const message = t('wdJson.uploadFailed', { error: describeError(String(error?.message || error), t) });
-      setFeedback(wdJsonMessage, message, 'err');
+      setFeedback(wdJsonUploadMessage, message, 'err');
       toast(message, 'error');
     } finally {
       busy = false;
@@ -1916,6 +2494,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   fetchJsonButton.addEventListener('click', async () => {
     if (isLocked()) return;
     busy = true;
+    loadingPlan = true;
     setFeedback(wdJsonMessage, t('wdJson.fetching'), 'info');
     syncButtons();
     let documentForPlan = null;
@@ -1963,6 +2542,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       setFeedback(wdJsonMessage, t('wdJson.fetchFailed', { error: describeError(String(error?.message || error), t) }), 'err');
       showFileState('', t('wdJson.fetchFailed', { error: describeError(String(error?.message || error), t) }));
     } finally {
+      loadingPlan = false;
       busy = false;
       syncButtons();
     }
@@ -1974,16 +2554,38 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
 
   // ---- 方式一：WebDAV 同步所有模组
   const refreshWdUploadSummary = async () => {
+    if (disposed) return;
+    const token = ++webdavUploadToken;
+    const withIcons = normalizeSyncMode(currentMode) === 'webdav-mods';
     try {
-      const res = await rpc('sync.installed');
-      const count = res && res.ok && Array.isArray(res.mods) ? res.mods.length : 0;
-      webdavUploadCount = count;
-      setText(wdUploadSummary, count > 0 ? t('wdMods.uploadSummary', { count }) : t('wdMods.uploadEmpty'));
+      const res = withIcons ? await rpc('sync.installed', { icons: true }) : await rpc('sync.installed');
+      if (token !== webdavUploadToken) return;
+      if (!res || res.ok !== true) throw new Error((res && res.error) || 'installed-unavailable');
+      if (typeof res.computer === 'string' && res.computer) setLocalComputerName(res.computer);
+      const hostState = await readHostModsStrict();
+      if (token !== webdavUploadToken) return;
+      const hostById = new Map((hostState.ok ? hostState.mods : []).map((item) => [item && item.id, item]));
+      const installed = Array.isArray(res.mods) ? res.mods : [];
+      const entries = installed.map((item) => ({
+        id: item.id,
+        version: item.version,
+        name: item.name || item.id,
+        enabled: hostState.ok ? Boolean(hostById.get(item.id) && hostById.get(item.id).enabled) : null,
+        icon: typeof item.icon === 'string' ? item.icon : '',
+      }));
+      const known = webdavUploadKnownIds;
+      const selected = webdavUploadSelected;
+      webdavUploadEntries = entries;
+      webdavUploadSelected = new Set(entries.filter((entry) => !known.has(entry.id) || selected.has(entry.id)).map((entry) => entry.id));
+      webdavUploadKnownIds = new Set(entries.map((entry) => entry.id));
+      webdavUploadLoadError = hostState.ok ? '' : describeError(hostState.error, t);
+      renderUploadList();
+      if (!hostState.ok) setFeedback(wdUploadMessage, webdavUploadLoadError, 'warn');
     } catch (error) {
-      webdavUploadCount = 0;
-      setText(wdUploadSummary, t('export.failed', { error: describeError(String(error?.message || error), t) }));
+      if (token !== webdavUploadToken) return;
+      webdavUploadLoadError = t('export.failed', { error: describeError(String(error?.message || error), t) });
     }
-    syncButtons();
+    if (!disposed) syncButtons();
   };
 
   const updateWebdavStatus = (item, patch) => {
@@ -2003,6 +2605,9 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   const resetWebdavPlanState = () => {
     webdavPlanToken += 1;
     webdavPlanLoading = false;
+    webdavComputers = [];
+    webdavSelectedComputer = null;
+    renderWebdavComputers();
     clearWebdavPlan();
     setText(wdFetchMeta, '');
     setText(wdFetchMessage, '');
@@ -2028,9 +2633,15 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     });
     const tbody = el('tbody');
     webdavPlanItems.forEach((item) => {
+      const enabledTag = el('div', { fontSize: '11px' }, t(item.enabled ? 'common.enabled' : 'common.disabled'));
+      enabledTag.className = item.enabled ? 'fms-ok' : 'fms-muted-cell';
       const nameCell = el('td', null,
-        el('div', { fontWeight: '600' }, item.name || item.id),
-        el('div', { fontSize: '11px', opacity: '0.62', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', wordBreak: 'break-all' }, item.id));
+        el('div', { display: 'flex', alignItems: 'center', gap: '8px' },
+          iconBox(item.icon, item.name || item.id, item.localIcon),
+          el('div', { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
+            el('div', { fontWeight: '600' }, item.name || item.id),
+            el('div', { fontSize: '11px', opacity: '0.62', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', wordBreak: 'break-all' }, item.id),
+            enabledTag)));
       const statusCell = el('td', null, '');
       webdavStatusCells.set(item.id, statusCell);
       tbody.append(el('tr', null,
@@ -2045,19 +2656,23 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     table.append(el('thead', null, headRow), tbody);
     wdTableHost.append(table);
     wdBridgeNote.style.display = readBridge() ? 'none' : '';
-    const actionable = webdavPlanItems.filter((item) => item.action === 'install' || item.action === 'update').length;
+    const actionable = webdavPlanItems.filter(itemNeedsSync).length;
     if (!webdavCompleted) setText(wdSummaryEl, actionable ? '' : (webdavPlanItems.length ? t('wdMods.nothing') : ''));
     syncButtons();
   };
 
   wdUploadButton.addEventListener('click', async () => {
     if (isLocked()) return;
+    const selectedIds = new Set(webdavUploadSelected);
+    if (selectedIds.size === 0) return;
+    if (disposed) return;
     busy = true;
     syncButtons();
     setFeedback(wdUploadMessage, '', '');
     const describeSkipped = (skipped) => skipped.map((item) => `${item.id}（${describeError(item.error, t)}）`).join('、');
     try {
       const configResult = await commitWebdavForm();
+      if (disposed) return;
       if (!configResult.ok) {
         setFeedback(wdUploadMessage, t('wdMods.uploadFailed', { error: describeError(configResult.error, t) }), 'err');
         return;
@@ -2068,29 +2683,53 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         toast(message, 'error');
         return;
       }
-      const { entries } = await gatherEntries();
-      if (!entries.length) {
-        setText(wdUploadSummary, t('wdMods.uploadEmpty'));
+      const { entries, computer } = await gatherEntries({ withIcons: true });
+      if (disposed) return;
+      if (computer) setLocalComputerName(computer);
+      const selectedEntries = entries.filter((entry) => selectedIds.has(entry.id));
+      if (!selectedEntries.length) {
+        setFeedback(wdUploadMessage, t('wdMods.uploadEmpty'), 'warn');
         return;
       }
+      const uploadEntries = [];
+      for (const entry of selectedEntries) {
+        const icon = await createIconThumbnail(entry.icon);
+        if (disposed) return;
+        uploadEntries.push({ id: entry.id, version: entry.version, enabled: entry.enabled, ...(icon ? { icon } : {}) });
+      }
       const res = await uploadWebdavSnapshot({
-        entries,
+        entries: uploadEntries,
         config: configResult.config,
         rpc,
+        shouldStop: () => disposed,
         onProgress: ({ id, index, total }) => {
-          setFeedback(wdUploadMessage, t('wdMods.uploading', { index, total, id }), 'info');
+          if (!disposed) setFeedback(wdUploadMessage, t('wdMods.uploading', { index, total, id }), 'info');
         },
       });
+      if (disposed) return;
+      if (res.computer) setLocalComputerName(res.computer);
+      const folder = res.computer || localComputerName || t('wdMods.computerPending');
       if (!res.ok) {
+        if (res.failedId) {
+          const message = res.skipped && res.skipped.length > 0
+            ? t('wdMods.uploadFailedIdSkipped', {
+              id: res.failedId,
+              error: describeError(res.error, t),
+              skipped: res.skipped.length,
+              ids: describeSkipped(res.skipped),
+            })
+            : t('wdMods.uploadFailedId', { id: res.failedId, error: describeError(res.error, t) });
+          setFeedback(wdUploadMessage, message, 'err');
+          toast(message, 'error');
+          return;
+        }
         if (res.skipped && res.skipped.length > 0 && (!res.uploaded || res.uploaded.length === 0)) {
           const message = t('wdMods.uploadAllSkipped', { skipped: res.skipped.length, ids: describeSkipped(res.skipped) });
           setFeedback(wdUploadMessage, message, 'warn');
           toast(message, 'info');
           return;
         }
-        const message = res.failedId
-          ? t('wdMods.uploadFailedId', { id: res.failedId, error: describeError(res.error, t) })
-          : t('wdMods.uploadFailed', { error: describeError(res.error, t) });
+        const message = t('wdMods.uploadFailed', { error: describeError(res.error, t) });
         setFeedback(wdUploadMessage, message, 'err');
         toast(message, 'error');
         return;
@@ -2100,34 +2739,42 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
           count: res.uploaded.length,
           skipped: res.skipped.length,
           ids: describeSkipped(res.skipped),
+          computer: folder,
         });
         setFeedback(wdUploadMessage, message, 'warn');
         toast(message, 'info');
         return;
       }
-      const message = t('wdMods.uploadDone', { count: res.uploaded.length });
+      const message = t('wdMods.uploadDone', { count: res.uploaded.length, computer: folder });
       setFeedback(wdUploadMessage, message, 'ok');
       toast(message, 'success');
     } catch (error) {
-      const message = t('wdMods.uploadFailed', { error: describeError(String(error?.message || error), t) });
-      setFeedback(wdUploadMessage, message, 'err');
-      toast(message, 'error');
+      if (!disposed) {
+        const message = t('wdMods.uploadFailed', { error: describeError(String(error?.message || error), t) });
+        setFeedback(wdUploadMessage, message, 'err');
+        toast(message, 'error');
+      }
     } finally {
       busy = false;
-      syncButtons();
-      void refreshExportSummary();
-      void refreshWdUploadSummary();
+      if (!disposed) {
+        syncButtons();
+        void refreshExportSummary();
+        void refreshWdUploadSummary();
+      }
     }
   });
 
-  wdFetchButton.addEventListener('click', async () => {
+  const runWebdavFetch = async (requestedComputer = null) => {
     if (isLocked()) return;
     busy = true;
     webdavPlanLoading = true;
     const token = ++webdavPlanToken;
+    const startComputer = typeof requestedComputer === 'string' && requestedComputer ? requestedComputer : null;
+    if (startComputer) webdavSelectedComputer = startComputer;
     clearWebdavPlan();
     setText(wdFetchMeta, '');
-    setFeedback(wdFetchMessage, t('wdMods.fetching'), 'info');
+    renderWebdavComputers();
+    setFeedback(wdFetchMessage, startComputer ? t('wdMods.fetchingManifest', { computer: startComputer }) : t('wdMods.listingComputers'), 'info');
     syncButtons();
     try {
       const configResult = await commitWebdavForm();
@@ -2136,13 +2783,49 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         return;
       }
       if (!webdavPasswordReady()) {
-        clearWebdavPlan();
         setFeedback(wdFetchMessage, t('wdMods.fetchFailed', { error: describeError('webdav-password-unbound', t) }), 'err');
         return;
       }
+      let targetComputer = startComputer;
+      if (!targetComputer) {
+        let listRes;
+        try {
+          listRes = await rpc('webdav.listComputers', { config: configResult.config });
+        } catch (error) {
+          listRes = { ok: false, error: String(error?.message || error) };
+        }
+        if (token !== webdavPlanToken) return;
+        if (!listRes || listRes.ok !== true) {
+          setFeedback(wdFetchMessage, t('wdMods.fetchFailed', { error: describeError(listRes && listRes.error, t) }), 'err');
+          return;
+        }
+        if (typeof listRes.localComputer === 'string' && listRes.localComputer) setLocalComputerName(listRes.localComputer);
+        webdavComputers = Array.isArray(listRes.computers)
+          ? listRes.computers.filter((item) => typeof item === 'string' && item).sort((left, right) => left.localeCompare(right))
+          : [];
+        if (!webdavComputers.includes(webdavSelectedComputer)) webdavSelectedComputer = null;
+        if (!webdavComputers.length) {
+          renderWebdavComputers();
+          setFeedback(wdFetchMessage, t('wdMods.noComputers'), 'info');
+          return;
+        }
+        if (webdavComputers.length === 1) {
+          targetComputer = webdavComputers[0];
+        } else if (webdavSelectedComputer) {
+          targetComputer = webdavSelectedComputer;
+        } else {
+          renderWebdavComputers();
+          setText(wdFetchMeta, t('wdMods.computersFound', { count: webdavComputers.length }));
+          setFeedback(wdFetchMessage, t('wdMods.chooseComputer'), 'info');
+          return;
+        }
+      }
+      webdavSelectedComputer = targetComputer;
+      renderWebdavComputers();
+      setFeedback(wdFetchMessage, t('wdMods.fetchingManifest', { computer: targetComputer }), 'info');
       let manifestRes;
       try {
-        manifestRes = await rpc('webdav.fetchManifest', { config: configResult.config });
+        manifestRes = await rpc('webdav.fetchManifest', { config: configResult.config, computer: targetComputer });
       } catch (error) {
         manifestRes = { ok: false, error: String(error?.message || error) };
       }
@@ -2154,7 +2837,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       }
       let installedRes;
       try {
-        installedRes = await rpc('sync.installed');
+        installedRes = await rpc('sync.installed', { icons: true });
       } catch (error) {
         installedRes = { ok: false, error: String(error?.message || error) };
       }
@@ -2164,8 +2847,15 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         setFeedback(wdFetchMessage, t('wdMods.fetchFailed', { error: describeError(installedRes && installedRes.error, t) }), 'err');
         return;
       }
-      const hostMods = await readHostMods();
+      if (typeof installedRes.computer === 'string' && installedRes.computer) setLocalComputerName(installedRes.computer);
+      const hostState = await readHostModsStrict();
       if (token !== webdavPlanToken) return;
+      if (!hostState.ok) {
+        clearWebdavPlan();
+        setFeedback(wdFetchMessage, t('wdMods.fetchFailed', { error: describeError(hostState.error, t) }), 'err');
+        return;
+      }
+      const hostMods = hostState.mods;
       webdavManifest = manifestRes;
       webdavPlanItems = planWebdavSnapshot({
         manifestMods: manifestRes.mods || [],
@@ -2176,6 +2866,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       webdavPlanLoading = false;
       setFeedback(wdFetchMessage, '', '');
       setText(wdFetchMeta, t('wdMods.fetched', {
+        computer: targetComputer,
         count: webdavPlanItems.length,
         exportedAt: manifestRes.exportedAt ? String(manifestRes.exportedAt) : t('wdMods.remoteMetaUnknown'),
       }));
@@ -2190,11 +2881,14 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       busy = false;
       syncButtons();
     }
+  };
+  wdFetchButton.addEventListener('click', () => {
+    void runWebdavFetch(null);
   });
 
   wdStartButton.addEventListener('click', async () => {
-    if (isLocked() || !webdavManifest || !webdavPlanItems.length) return;
-    const actionable = webdavPlanItems.filter((item) => item.action === 'install' || item.action === 'update').length;
+    if (disposed || isLocked() || !webdavManifest || !webdavPlanItems.length || !webdavSelectedComputer) return;
+    const actionable = webdavPlanItems.filter(itemNeedsSync).length;
     if (actionable === 0) return;
     busy = true;
     webdavCompleted = false;
@@ -2204,6 +2898,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     let result;
     try {
       const configResult = await commitWebdavForm();
+      if (disposed) return;
       if (!configResult.ok) {
         setFeedback(wdSummaryEl, t('status.failed', { error: describeError(configResult.error, t) }), 'err');
       } else if (!webdavPasswordReady()) {
@@ -2213,10 +2908,12 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
           plan: runPlan,
           manifestMods: webdavManifest.mods || [],
           config: configResult.config,
+          computer: webdavSelectedComputer,
           rpc,
           bridge: readBridge(),
           autoEnable: readAutoEnable(),
           t,
+          shouldStop: () => disposed,
           onUpdate: (item, patch) => updateWebdavStatus(item, patch),
         });
       }
@@ -2224,6 +2921,10 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       result = { results: [], summary: { installed: 0, updated: 0, enabled: 0, uptodate: 0, skipped: 0, failed: runPlan.length } };
       setFeedback(wdSummaryEl, t('status.failed', { error: describeError(String(error?.message || error), t) }), 'err');
       toast(String(error?.message || error), 'error');
+    }
+    if (disposed) {
+      busy = false;
+      return;
     }
     if (result && result.summary) {
       const summary = result.summary;
@@ -2245,22 +2946,55 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     setText(fileMeta, '');
     setText(fileError, '');
     setFeedback(wdJsonMessage, '', '');
+    setFeedback(wdJsonUploadMessage, '', '');
     setFeedback(webdavFeedback, '', '');
     syncButtons();
   };
 
   const applyMode = () => {
     const mode = normalizeSyncMode(currentMode);
+    const isSettings = activeView === 'settings';
+    const isSync = activeView === 'sync';
+    const isSyncTab = isSync && activeSyncTab === 'sync';
+    const isUploadTab = isSync && activeSyncTab === 'upload';
     for (const key of SYNC_MODES) {
       if (!modeButtons[key]) continue;
       modeButtons[key].className = key === mode ? 'fms-btn fms-mode-btn fms-active' : 'fms-btn fms-mode-btn';
     }
+    navSyncButton.className = isSync ? 'fms-side-tab fms-active' : 'fms-side-tab';
+    navSettingsButton.className = isSettings ? 'fms-side-tab fms-active' : 'fms-side-tab';
+    syncTabButton.className = activeSyncTab === 'sync' ? 'fms-sub-tab fms-active' : 'fms-sub-tab';
+    uploadTabButton.className = activeSyncTab === 'upload' ? 'fms-sub-tab fms-active' : 'fms-sub-tab';
+    mainTitle.textContent = isSettings ? t('nav.settings') : t('title');
+    syncWorkspace.style.display = isSync ? '' : 'none';
+    settingsWorkspace.style.display = isSettings ? '' : 'none';
+    syncPanel.style.display = isSyncTab ? '' : 'none';
+    uploadPanel.style.display = isUploadTab ? '' : 'none';
+    refreshButton.style.display = isSyncTab ? '' : 'none';
     webdavCard.style.display = mode === 'json' ? 'none' : '';
-    exportCard.style.display = mode === 'webdav-mods' ? 'none' : '';
     importCard.style.display = mode === 'webdav-mods' ? 'none' : '';
     wdModsCard.style.display = mode === 'webdav-mods' ? '' : 'none';
     chooseButton.style.display = mode === 'json' ? '' : 'none';
-    wdJsonBox.style.display = mode === 'webdav-json' ? '' : 'none';
+    importIntro.style.display = mode === 'json' ? '' : 'none';
+    wdJsonSyncBlock.style.display = mode === 'webdav-json' ? '' : 'none';
+    exportCard.style.display = mode === 'webdav-mods' ? 'none' : '';
+    wdUploadCard.style.display = mode === 'webdav-mods' ? '' : 'none';
+    wdJsonUploadBlock.style.display = mode === 'webdav-json' ? '' : 'none';
+    updateSyncEmptyState();
+  };
+
+  const setActiveView = (next) => {
+    if (isLocked() || next === activeView) return;
+    activeView = next;
+    applyMode();
+    syncButtons();
+  };
+
+  const setActiveSyncTab = (next) => {
+    if (isLocked() || next === activeSyncTab) return;
+    activeSyncTab = next;
+    applyMode();
+    syncButtons();
   };
 
   const applyPendingMode = () => {
@@ -2271,6 +3005,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       currentMode = mode;
       resetAllTransients();
       applyMode();
+      if (mode === 'webdav-mods') void refreshWdUploadSummary();
       syncButtons();
     }
   };
@@ -2283,8 +3018,36 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     if (settings && typeof settings.set === 'function') settings.set({ syncMode: mode });
     resetAllTransients();
     applyMode();
+    if (mode === 'webdav-mods') void refreshWdUploadSummary();
     syncButtons();
   };
+
+  wdUploadSelectAllInput.addEventListener('change', () => {
+    if (isLocked()) {
+      updateUploadSelectionUI();
+      return;
+    }
+    webdavUploadSelected = new Set(wdUploadSelectAllInput.checked ? webdavUploadEntries.map((entry) => entry.id) : []);
+    updateUploadSelectionUI();
+  });
+  navSyncButton.addEventListener('click', () => setActiveView('sync'));
+  navSettingsButton.addEventListener('click', () => setActiveView('settings'));
+  syncTabButton.addEventListener('click', () => setActiveSyncTab('sync'));
+  uploadTabButton.addEventListener('click', () => setActiveSyncTab('upload'));
+  refreshButton.addEventListener('click', () => {
+    if (isLocked()) return;
+    const mode = normalizeSyncMode(currentMode);
+    if (mode === 'webdav-mods') {
+      wdFetchButton.click();
+      return;
+    }
+    if (mode === 'webdav-json') {
+      fetchJsonButton.click();
+      return;
+    }
+    if (pendingDocument) void loadPlan(pendingDocument);
+    else chooseButton.click();
+  });
 
   if (settings && typeof settings.onChange === 'function') {
     unsubscribeSettings = settings.onChange(() => {
@@ -2297,6 +3060,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
           currentMode = mode;
           resetAllTransients();
           applyMode();
+          if (mode === 'webdav-mods') void refreshWdUploadSummary();
         }
       } else {
         pendingMode = null;
@@ -2354,7 +3118,8 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   });
 
   startButton.addEventListener('click', async () => {
-    if (isLocked() || !catalogState || !pendingDocument) return;
+    if (disposed || isLocked() || !catalogState || !pendingDocument) return;
+    if (!planItems.some(itemNeedsSync)) return;
     busy = true;
     completed = false;
     syncButtons();
@@ -2369,12 +3134,17 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         bridge: readBridge(),
         autoEnable: readAutoEnable(),
         t,
+        shouldStop: () => disposed,
         onUpdate: (item, patch) => updateStatus(item, patch),
       });
     } catch (error) {
       result = { results: [], summary: { installed: 0, updated: 0, enabled: 0, uptodate: 0, skipped: 0, failed: planItems.length } };
       setText(summaryEl, t('status.failed', { error: describeError(String(error?.message || error), t) }));
       toast(String(error?.message || error), 'error');
+    }
+    if (disposed) {
+      busy = false;
+      return;
     }
     if (result) {
       const summary = result.summary;
@@ -2390,6 +3160,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
 
   // 挂载
   container.append(root);
+  refreshUploadLocation();
   applyMode();
   refreshAutoEnableButton();
   refreshWebdavForm();
@@ -2406,6 +3177,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   void refreshExportSummary();
   void refreshWdUploadSummary();
   syncButtons();
+  updateSyncEmptyState();
 
   return () => {
     try {
@@ -2418,8 +3190,11 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
     } catch {
       // 取消订阅失败不影响卸载
     }
+    disposed = true;
     loadToken += 1;
     webdavPlanToken += 1;
+    webdavUploadToken += 1;
+    webdavPasswordRefreshSeq += 1;
     root.remove();
   };
 };
@@ -2441,6 +3216,7 @@ export default async function activate(folium) {
     variant,
     settings: section && section.settings,
     secrets: folium.secrets || null,
+    icon: (name, options) => (folium.ui && typeof folium.ui.icon === 'function' ? folium.ui.icon(name, options) : null),
     rpc: (name, payload) => rpc(name, payload),
     toast: (message, type = 'info') => {
       try {
@@ -2458,18 +3234,18 @@ export default async function activate(folium) {
       id: 'prefs',
       label: { 'zh-CN': '模组同步', en: 'Mod Sync' },
       description: {
-        'zh-CN': '三种同步方式：WebDAV 同步所有模组、本地 JSON 文件按官方市场下载、从 WebDAV 读取 JSON 后按官方市场下载。启用逐个走宿主原生确认。',
-        en: 'Three sync modes: all mods over WebDAV, a local JSON list downloaded from the official market, or a JSON list fetched from WebDAV. Each enable goes through the host confirmation.',
+        'zh-CN': '三种同步方式：WebDAV 同步选中的模组（按电脑名称分文件夹）、本地 JSON 文件按官方市场下载、从 WebDAV 读取 JSON 后按官方市场下载。启用逐个走宿主原生确认，未启用的模组保持未启用。',
+        en: 'Three sync modes: selected mods over WebDAV (one folder per computer), a local JSON list downloaded from the official market, or a JSON list fetched from WebDAV. Each enable goes through the host confirmation; disabled mods stay disabled.',
       },
       settings: [
         {
           key: 'autoEnable',
           type: 'boolean',
           group: { 'zh-CN': '模组同步', en: 'Mod Sync' },
-          label: { 'zh-CN': '导入后按列表启用模组', en: 'Enable mods after import' },
+          label: { 'zh-CN': '同步后按来源启用/停用模组', en: 'Apply source enabled/disabled state after sync' },
           description: {
-            'zh-CN': '开启时，列表里 enabled=true 的模组在安装/更新后会调用宿主启用（每个都会弹原生确认窗，可取消）。关闭则只下载安装。',
-            en: 'When on, mods with enabled=true are enabled via the host after install/update (each shows a native confirmation dialog you can cancel). Off: only download and install.',
+            'zh-CN': '开启时，来源启用的模组安装/更新后调用宿主启用（每个都会弹原生确认窗，可取消），来源未启用的模组在本机也保持未启用。关闭则只下载安装，不主动启用或停用（新装/更新后的模组仍由宿主按自身规则落到未启用）。',
+            en: 'When on, mods enabled in the source are enabled via the host after install/update (each shows a native confirmation dialog you can cancel), and disabled mods stay disabled on this device too. Off: only download and install; mods are not automatically enabled or disabled (newly installed or updated mods still land disabled under the host\'s own rules).',
           },
           defaultValue: true,
         },
@@ -2479,8 +3255,8 @@ export default async function activate(folium) {
           group: { 'zh-CN': '模组同步', en: 'Mod Sync' },
           label: { 'zh-CN': '同步方式', en: 'Sync mode' },
           description: {
-            'zh-CN': '上次选择的同步方式；页面顶部的三个按钮也会改它。',
-            en: 'Last chosen sync mode; the three buttons at the top of the page also change it.',
+            'zh-CN': '上次选择的同步方式；「设置」页里的三个按钮也会改它。',
+            en: 'Last chosen sync mode; the three buttons on the Settings page also change it.',
           },
           options: [
             {
@@ -2601,7 +3377,9 @@ export default async function activate(folium) {
         try {
           const installedRes = await rpc('sync.installed');
           if (!installedRes || installedRes.ok !== true) throw new Error((installedRes && installedRes.error) || 'installed-unavailable');
-          const hostMods = await readHostMods();
+          const hostState = await readHostModsStrict();
+          if (!hostState.ok) throw new Error(hostState.error || 'host-mods-unavailable');
+          const hostMods = hostState.mods;
           const hostById = new Map(hostMods.map((item) => [item && item.id, item]));
           const installed = Array.isArray(installedRes.mods) ? installedRes.mods : [];
           const entries = installed.map((item) => ({ id: item.id, version: item.version, enabled: Boolean(hostById.get(item.id) && hostById.get(item.id).enabled) }));
