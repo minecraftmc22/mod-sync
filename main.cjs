@@ -1033,24 +1033,60 @@ function activate(api) {
 
     /* ----------------------------------------------------------------- webdav */
 
+    /**
+     * 区分「确认未设置」与「已设置但暂时读不到」：
+     * - has 明确返回 false 才是 none（唯一允许匿名请求的情况）；
+     * - has 抛错 / 不可用 / 返回非布尔 → unreadable（状态未知，不发 WebDAV 请求）；
+     * - has 为 true 但 get 抛错或返回空串 / null → unreadable（保留绑定，提示重试）。
+     */
     const readWebdavSecret = async (key) => {
-        try {
-            if (!api.secrets || typeof api.secrets.get !== 'function') return null;
-            const value = await api.secrets.get(key);
-            return typeof value === 'string' && value.length > 0 ? value : null;
-        } catch {
-            return null;
+        if (!api.secrets || typeof api.secrets.has !== 'function' || typeof api.secrets.get !== 'function') {
+            return { state: 'unreadable', error: 'webdav-secrets-unavailable' };
         }
+        let present;
+        try {
+            present = await api.secrets.has(key);
+        } catch (error) {
+            api.log.warn(`WebDAV 密钥状态读取失败（${key}）`, error);
+            return { state: 'unreadable', error: 'webdav-secrets-unavailable' };
+        }
+        if (present === false) return { state: 'none' };
+        if (present !== true) {
+            api.log.warn(`WebDAV 密钥状态未知（${key}）`);
+            return { state: 'unreadable', error: 'webdav-secrets-unavailable' };
+        }
+        let value;
+        try {
+            value = await api.secrets.get(key);
+        } catch (error) {
+            api.log.warn(`WebDAV 密钥读取失败（${key}）`, error);
+            return { state: 'unreadable', error: 'webdav-password-unreadable' };
+        }
+        if (typeof value !== 'string' || value.length === 0) {
+            api.log.warn(`WebDAV 密钥读取为空（${key}）`);
+            return { state: 'unreadable', error: 'webdav-password-unreadable' };
+        }
+        return { state: 'present', value };
     };
 
     /**
-     * 读取密码并核对绑定：没有密码 → none（可匿名请求）；旧配置没有绑定记录 → unbound；
-     * 地址/账号/密码哈希任一对不上 → mismatch；两者 unbound/mismatch 都不允许带密码发请求。
+     * 读取密码并核对绑定：确认没有密码 → none（允许匿名请求）；已设置但读不到 → unreadable；
+     * 旧配置没有绑定记录 → unbound；地址/账号/密码哈希任一对不上 → mismatch。
+     * unreadable / unbound / mismatch 都不允许发 WebDAV 请求，也不改动已有绑定记录。
      */
     const readWebdavCredential = async (config) => {
-        const password = await readWebdavSecret(WEBDAV_SECRET_KEY);
-        if (!password) return { state: 'none' };
-        const binding = parseWebdavBinding(await readWebdavSecret(WEBDAV_BINDING_SECRET_KEY));
+        const passwordEntry = await readWebdavSecret(WEBDAV_SECRET_KEY);
+        if (passwordEntry.state === 'none') return { state: 'none' };
+        if (passwordEntry.state !== 'present') {
+            return { state: 'unreadable', error: passwordEntry.error || 'webdav-password-unreadable' };
+        }
+        const password = passwordEntry.value;
+        const bindingEntry = await readWebdavSecret(WEBDAV_BINDING_SECRET_KEY);
+        if (bindingEntry.state === 'unreadable') {
+            return { state: 'unreadable', error: bindingEntry.error || 'webdav-password-unreadable' };
+        }
+        if (bindingEntry.state === 'none') return { state: 'unbound' };
+        const binding = parseWebdavBinding(bindingEntry.value);
         if (!binding) return { state: 'unbound' };
         const passwordHash = sha256Of(Buffer.from(password, 'utf8'));
         if (binding.serverUrl !== config.baseUrl || binding.user !== config.user || binding.passwordHash !== passwordHash) {
@@ -1080,6 +1116,9 @@ function activate(api) {
     const webdavRequest = async (config, method, url, options = {}) => {
         const { headers = {}, body = null, maxBytes = 0, timeoutMs = WEBDAV_TIMEOUT_MS, allowStatuses = [] } = options;
         const credential = await readWebdavCredential(config);
+        if (credential.state === 'unreadable') {
+            return { ok: false, error: credential.error || 'webdav-password-unreadable' };
+        }
         if (credential.state === 'unbound' || credential.state === 'mismatch') {
             return { ok: false, error: 'webdav-password-unbound' };
         }
@@ -1266,9 +1305,12 @@ function activate(api) {
     api.rpc.handle('webdav.bindPassword', async (request = {}) => {
         const configResult = requireWebdavConfig(request.config);
         if (!configResult.ok) return configResult;
-        const password = await readWebdavSecret(WEBDAV_SECRET_KEY);
-        if (!password) return { ok: false, error: 'webdav-password-missing' };
-        return writeWebdavBinding(configResult.config, password);
+        const passwordEntry = await readWebdavSecret(WEBDAV_SECRET_KEY);
+        if (passwordEntry.state === 'none') return { ok: false, error: 'webdav-password-missing' };
+        if (passwordEntry.state !== 'present') {
+            return { ok: false, error: passwordEntry.error || 'webdav-password-unreadable' };
+        }
+        return writeWebdavBinding(configResult.config, passwordEntry.value);
     });
 
     api.rpc.handle('webdav.uploadList', async (request = {}) => {

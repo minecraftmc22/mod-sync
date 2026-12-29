@@ -13,7 +13,7 @@
 // 安装/启用/已装列表没有公开的 folium.* 契约，这里沿用已签名模组 mod-market 的同一条路径：
 // window.electron.mods 的模组面板预加载桥。不写 userData/mods、不碰 mod-system.json、不绕过确认。
 
-export const MOD_VERSION = '1.2.0';
+export const MOD_VERSION = '1.2.1';
 export const MOD_LIST_FORMAT = 'folia-mod-list';
 export const MOD_LIST_VERSION = 1;
 export const MOD_LIST_MAX_BYTES = 256 * 1024;
@@ -110,6 +110,7 @@ const TEXT = Object.freeze({
     'webdav.passwordSet': '已设置',
     'webdav.passwordNeedsBinding': '已保存，但尚未绑定到当前地址和账号；请重新输入密码，或点击下方确认使用',
     'webdav.passwordBindingMismatch': '已保存的密码属于其他地址或账号；请重新输入密码，或点击下方确认改绑到当前地址和账号',
+    'webdav.passwordUnreadable': '已保存的密码暂时无法读取（系统密钥存储不可用或正在锁定）；请稍后重试',
     'webdav.confirmPassword': '确认对当前地址和账号使用已保存密码',
     'webdav.passwordBound': '已确认：保存的密码绑定到当前地址和账号',
     'webdav.confirmFailed': '确认 WebDAV 密码绑定失败：{error}',
@@ -268,6 +269,7 @@ const TEXT = Object.freeze({
     'error.webdav-zip-read-failed': '读取模组目录失败（{value}）',
     'error.webdav-cache-failed': '写入模组缓存失败：{value}',
     'error.webdav-secrets-unavailable': '系统加密密钥存储不可用，无法读取 WebDAV 密码',
+    'error.webdav-password-unreadable': '已保存的 WebDAV 密码暂时无法读取，请稍后重试或重新输入密码',
     'error.webdav-password-unbound': 'WebDAV 密码尚未绑定到当前地址和账号，请重新输入密码或确认使用已保存密码',
     'error.webdav-password-missing': '没有已保存的 WebDAV 密码，请先输入密码并保存',
     'error.webdav-binding-write-failed': '无法保存 WebDAV 密码绑定信息，请重试',
@@ -344,6 +346,7 @@ const TEXT = Object.freeze({
     'webdav.passwordSet': 'Set',
     'webdav.passwordNeedsBinding': 'Saved, but not bound to the current address and account; re-enter the password or confirm below',
     'webdav.passwordBindingMismatch': 'The saved password belongs to another address or account; re-enter it or confirm rebinding it below',
+    'webdav.passwordUnreadable': 'The saved password cannot be read right now (the secret store is unavailable or locked); try again later',
     'webdav.confirmPassword': 'Confirm the saved password for the current address and account',
     'webdav.passwordBound': 'Confirmed: the saved password is bound to the current address and account',
     'webdav.confirmFailed': 'Could not confirm the WebDAV password binding: {error}',
@@ -502,6 +505,7 @@ const TEXT = Object.freeze({
     'error.webdav-zip-read-failed': 'Could not read the mod folder ({value})',
     'error.webdav-cache-failed': 'Could not write the mod cache: {value}',
     'error.webdav-secrets-unavailable': 'The OS-encrypted secret store is unavailable, so the WebDAV password cannot be read',
+    'error.webdav-password-unreadable': 'The saved WebDAV password cannot be read right now; try again later or re-enter the password',
     'error.webdav-password-unbound': 'The saved WebDAV password is not bound to the current address and account; re-enter it or confirm using the saved password',
     'error.webdav-password-missing': 'No saved WebDAV password; enter and save one first',
     'error.webdav-binding-write-failed': 'Could not save the WebDAV password binding; try again',
@@ -1480,7 +1484,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
   let pendingMode = null;
   let retryButton = null;
   let webdavPasswordSet = false;
-  let webdavBindingState = 'none';
+  let webdavBindingState = 'unknown';
   let webdavPasswordRefreshSeq = 0;
   let unsubscribeSettings = null;
   let unsubscribeSecrets = null;
@@ -2048,18 +2052,26 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
 
   const refreshWebdavPasswordState = async () => {
     const seq = ++webdavPasswordRefreshSeq;
-    let hasPassword = false;
-    if (secrets) {
+    // 先向宿主确认密钥是否真的不存在：has 只有明确 false 才是「确认未设置」；
+    // 抛错 / 不可用 / 返回非布尔都表示状态未知，绝不能按未设置放行匿名请求。
+    let presence = 'unknown';
+    if (secrets && typeof secrets.has === 'function') {
       try {
-        hasPassword = (await secrets.has(WEBDAV_SECRET_KEY)) === true;
+        const has = await secrets.has(WEBDAV_SECRET_KEY);
+        if (has === true) presence = 'present';
+        else if (has === false) presence = 'absent';
       } catch {
-        hasPassword = false;
+        presence = 'unknown';
       }
     }
     if (seq !== webdavPasswordRefreshSeq) return;
-    webdavPasswordSet = hasPassword;
-    let state = 'none';
-    if (hasPassword) {
+
+    let state = 'unreadable';
+    if (presence === 'absent') {
+      webdavPasswordSet = false;
+      state = 'none';
+    } else if (presence === 'present') {
+      webdavPasswordSet = true;
       const values = settingsValues();
       const normalized = normalizeWebdavConfig({
         url: values.webdavUrl,
@@ -2076,14 +2088,24 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
           res = { ok: false, error: String(error?.message || error) };
         }
         if (seq !== webdavPasswordRefreshSeq) return;
-        if (res && res.ok === true && (res.state === 'bound' || res.state === 'unbound' || res.state === 'mismatch' || res.state === 'none')) {
-          state = res.state;
-          if (state === 'none') webdavPasswordSet = false;
+        if (res && res.ok === true) {
+          if (res.state === 'bound' || res.state === 'unbound' || res.state === 'mismatch' || res.state === 'unreadable') {
+            state = res.state;
+          } else if (res.state === 'none') {
+            // 本地 has 明确说有密码，主进程却说 none：可能是解密暂时失败或两边状态不一致。
+            // 不能清除「已保存」标记或放行匿名请求，按暂时无法读取处理。
+            state = 'unreadable';
+          } else {
+            state = 'unreadable';
+          }
         } else {
-          // 状态核对失败时按未绑定处理：宁可显示确认按钮，也不在界面误报已绑定。
-          state = 'mismatch';
+          // 状态核对失败时不能当作未设置放行；提示重试并继续阻止 WebDAV 请求。
+          state = 'unreadable';
         }
       }
+    } else {
+      // has 失败 / 返回未知：保留已有界面状态，但禁止把这次结果当成未设置。
+      state = 'unreadable';
     }
     webdavBindingState = state;
     const stateKey = state === 'bound'
@@ -2092,15 +2114,22 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         ? 'webdav.passwordNeedsBinding'
         : state === 'mismatch'
           ? 'webdav.passwordBindingMismatch'
-          : 'webdav.passwordUnset';
+          : state === 'unreadable'
+            ? 'webdav.passwordUnreadable'
+            : 'webdav.passwordUnset';
     setText(webdavPasswordState, t(stateKey));
     webdavPasswordInput.placeholder = webdavPasswordSet ? t('webdav.passwordSaved') : '';
     confirmWebdavPasswordButton.style.display = (state === 'unbound' || state === 'mismatch') ? '' : 'none';
     syncButtons();
   };
 
-  /** 已保存密码必须与当前规范化地址/账号匹配；没有密码时允许匿名请求。 */
-  const webdavPasswordReady = () => !webdavPasswordSet || webdavBindingState === 'bound';
+  /** 只有确认未设置（none）或密码绑定核对通过（bound）才允许请求；未知/读不到一律暂停。 */
+  const webdavPasswordReady = () => webdavBindingState === 'none' || webdavBindingState === 'bound';
+  const webdavPasswordBlockedError = () => (
+    webdavBindingState === 'unreadable' || webdavBindingState === 'unknown'
+      ? 'webdav-password-unreadable'
+      : 'webdav-password-unbound'
+  );
 
   const commitWebdavForm = async () => {
     const normalized = normalizeWebdavConfig({
@@ -2459,7 +2488,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         return;
       }
       if (!webdavPasswordReady()) {
-        const message = t('wdJson.uploadFailed', { error: describeError('webdav-password-unbound', t) });
+        const message = t('wdJson.uploadFailed', { error: describeError(webdavPasswordBlockedError(), t) });
         setFeedback(wdJsonUploadMessage, message, 'err');
         toast(message, 'error');
         return;
@@ -2505,7 +2534,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         return;
       }
       if (!webdavPasswordReady()) {
-        const message = t('wdJson.fetchFailed', { error: describeError('webdav-password-unbound', t) });
+        const message = t('wdJson.fetchFailed', { error: describeError(webdavPasswordBlockedError(), t) });
         resetPlanState();
         setFeedback(wdJsonMessage, message, 'err');
         showFileState('', message);
@@ -2678,7 +2707,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         return;
       }
       if (!webdavPasswordReady()) {
-        const message = t('wdMods.uploadFailed', { error: describeError('webdav-password-unbound', t) });
+        const message = t('wdMods.uploadFailed', { error: describeError(webdavPasswordBlockedError(), t) });
         setFeedback(wdUploadMessage, message, 'err');
         toast(message, 'error');
         return;
@@ -2783,7 +2812,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
         return;
       }
       if (!webdavPasswordReady()) {
-        setFeedback(wdFetchMessage, t('wdMods.fetchFailed', { error: describeError('webdav-password-unbound', t) }), 'err');
+        setFeedback(wdFetchMessage, t('wdMods.fetchFailed', { error: describeError(webdavPasswordBlockedError(), t) }), 'err');
         return;
       }
       let targetComputer = startComputer;
@@ -2902,7 +2931,7 @@ export const mountSyncPage = (container, { variant = 'page', settings = null, rp
       if (!configResult.ok) {
         setFeedback(wdSummaryEl, t('status.failed', { error: describeError(configResult.error, t) }), 'err');
       } else if (!webdavPasswordReady()) {
-        setFeedback(wdSummaryEl, t('status.failed', { error: describeError('webdav-password-unbound', t) }), 'err');
+        setFeedback(wdSummaryEl, t('status.failed', { error: describeError(webdavPasswordBlockedError(), t) }), 'err');
       } else {
         result = await executeWebdavPlan({
           plan: runPlan,
